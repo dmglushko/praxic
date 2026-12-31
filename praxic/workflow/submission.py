@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from ..store import Error
-from . import engine, machines
+from . import engine, machines, slurm
 from .state import Record
 
 _MARGIN = 60  # seconds to hand back unfinished commands before the allocation ends
@@ -35,7 +35,7 @@ def profiles(adapter, workers, **allocation):
         raise Error("Put all job options inside each --worker, including jobs and minutes")
     elif not isinstance(workers, (list, tuple)) or not workers:
         raise Error("Supply a nonempty list of workers")
-    result = []
+    result, checked = [], []
     for spec in workers:
         if not isinstance(spec, dict):
             raise Error("Each --worker must be a JSON object")
@@ -57,7 +57,11 @@ def profiles(adapter, workers, **allocation):
                             "minutes, jobs, partition, account, constraint, qos, python or extra")
         options = {k: v for k, v in spec.items() if k in ("account", "partition", "constraint", "qos", "extra")}
         try:
-            adapter.check_options(options)
+            if options not in checked:
+                adapter.check_options(options)
+                checked.append(options)
+        except machines.AdapterTimeout:
+            raise
         except Exception as exc:
             raise Error(f"Invalid machine option: {exc}") from None
         result.append(dict(spec))
@@ -127,10 +131,14 @@ def script_path(batch, slot):
     return batch / (f"job-{slot}.sh" if slot else "job.sh")
 
 
-def announce(batch, jobs, request=None, outcomes=None):
+def announce(batch, jobs, request=None, outcomes=None, cluster=None, *, before=lambda: None):
     """Tell the workers which jobs to expect, once nobody submits any more."""
-    news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}}
-    if announced(batch) != Record(**news):
+    news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}, "cluster": cluster}
+    told, current = announced(batch), Record(**news)
+    if told != current:
+        if receipt(batch, current, told):
+            raise NewReceipt(f"More jobs or clusters became visible for {batch.name}. Try again")
+        before()
         try:
             engine.save(batch / "jobs.json", news)
         except OSError as exc:
@@ -153,9 +161,40 @@ def announced(batch):
                 or any(not isinstance(value, str) for key, value in outcomes.items() if key != "disputes")
                 or any(not isinstance(label, str) for label in outcomes.get("disputes", {}).values())):
             raise ValueError
-        return Record(jobs=jobs, request=request, outcomes=outcomes)
+        cluster = news.get("cluster")
+        if cluster is not None and not isinstance(cluster, str):
+            raise ValueError
+        return Record(jobs=jobs, request=request, outcomes=outcomes, cluster=cluster)
     except (Error, OSError, ValueError, KeyError, TypeError):
         return Record()
+
+
+class NewReceipt(Error):
+    """The queue reply for a shorter or different list of jobs is unsafe to use."""
+
+
+def receipt(batch, record, told):
+    """What jobs.json knows that the submitter may not have saved in the records yet.
+
+    A collector can have newer outcomes or have recovered another ID. Never shorten
+    either list or forget that two clusters answered.
+    """
+    if told.jobs is None:
+        return {}
+    known = record.jobs or []
+    common = min(len(known), len(told.jobs))
+    if known[:common] != told.jobs[:common]:
+        raise NewReceipt(f"The job IDs in {batch / 'jobs.json'} disagree with the records. "
+                         "Check both lists with the scheduler before continuing")
+    fields = {}
+    if len(told.jobs) > len(known) or record.jobs is None:
+        fields.update(jobs=told.jobs, request=told.request)
+    if told.cluster and told.cluster != record.cluster:
+        if not known or not record.cluster or record.cluster in told.cluster.split(" and "):
+            fields["cluster"] = told.cluster
+        elif told.cluster not in record.cluster.split(" and "):
+            fields["cluster"] = f"{record.cluster} and {told.cluster}"
+    return fields
 
 
 def other_tickets(records, machine, pool):
@@ -169,6 +208,19 @@ def submit(adapter, ref, batch, slots, known, state):
     """IDs follow the capacities of the pool in submission order."""
     source = Path(__file__).resolve().parents[2]
     pool = batch.name
+    owner = state.active()[pool]
+    where = owner.cluster
+
+    def still_ours():
+        state.records.check_fence()
+        current = state.active().get(pool)
+        if not current or current.submitter != owner.submitter:
+            raise Error(f"Pool {pool} no longer expects this submitter. Check its jobs before continuing")
+
+
+    def tell(request=None):
+        announce(batch, known, request, cluster=where, before=still_ours)
+
     for slot, job in enumerate(slots):
         capacity = job["allocation"]
         script = script_path(batch, slot)
@@ -182,6 +234,7 @@ def submit(adapter, ref, batch, slots, known, state):
         # Slurm can start its copy of this script before the pool is visible.
         # Keep the scheduler's output stream then, so the worker can wait for the pool.
         redirect = f"if [ -d {shlex.quote(str(log.parent))} ]; then exec >>{shlex.quote(str(log))} 2>&1; fi"
+        still_ours()
         script.write_text(f"#!/bin/sh\n{redirect}\n{environment}exec {command}\n")
         script.chmod(0o700)
         # Only one request can be in flight. Without it in the database, no job of this slot exists.
@@ -189,16 +242,21 @@ def submit(adapter, ref, batch, slots, known, state):
         if (batch / "cancel").exists():
             request.update(refused=True, reason="cancelled before submission")
             state.update(pool, request=request)
-            announce(batch, known, request)
+            tell(request)
             raise Error(f"Batch {pool} was cancelled during submission")
         state.update(pool, request=request)
+        still_ours()
         try:
             payload = job.get("sbatch") or job["command"]
             job_id = machines.ticket(adapter.submit(payload))
-            with state.edit():
-                if job_id in known or job_id in other_tickets(state.active(), ref, pool):
-                    raise Error(f"Duplicate job ID {job_id} on {ref['name']}")
-                state.update(pool, jobs=[*known, job_id], request=None)
+            told = getattr(adapter, "receipt_cluster", None)
+            elsewhere = False
+            if told and told != where:
+                elsewhere = bool(known) or told != slurm.cluster()
+                where = f"{where or 'an unknown one'} and {told}" if known else told
+
+            if job_id in known or job_id in other_tickets(state.active(), ref, pool):
+                raise Error(f"Duplicate job ID {job_id} on {ref['name']}")
         except Exception as exc:
             request["reason"] = str(exc) or type(exc).__name__
             if isinstance(exc, machines.UnconfirmedReply) and exc.stdout:
@@ -209,6 +267,7 @@ def submit(adapter, ref, batch, slots, known, state):
                 request["hint"] = "Check the submission with the machine before retrying"
             if isinstance(exc, machines.Rejected):
                 # A worker contradicts even a recognized controller refusal.
+                still_ours()
                 reached = not engine.prevent_start(batch, slot) or any(
                     engine._claim_owner(path).get("slot") == slot for path in (batch / "workers").iterdir())
                 if reached or (not known and any(any((batch / d).iterdir())
@@ -217,14 +276,31 @@ def submit(adapter, ref, batch, slots, known, state):
                 else:
                     request["refused"] = True
             state.update(pool, request=request)
-            announce(batch, known, request)
+            tell(request)
             if request.get("refused"):
                 raise machines.Rejected(f"{exc}. {request['hint']}", later=exc.later) from None
             raise Error(f"{request['reason']}. Submission uncertain. Run praxic collect {pool}. "
                         f"Resolve the batch before retrying. {request['hint']}") from None
         known.append(job_id)
+        last = elsewhere or slot + 1 == len(slots)
+
+        def check(job_id=job_id):
+            if job_id in other_tickets(state.active(), ref, pool):
+                raise Error(f"Duplicate job ID {job_id} on {ref['name']}")
+
+        try:
+            if last:
+                tell()  # A later collector may move the pool as soon as the submitter is released.
+        finally:
+            state.update(pool, jobs=known, request=None, cluster=where, check=check,
+                         **({"submitter": None} if last else {}))
+        if elsewhere:
+            raise Error(f"Slurm gave job {job_id} of pool {pool} to the cluster {told}, and this machine uses "
+                        f"{slurm.cluster() or 'an unknown one'}. Nothing more was submitted. Manage the pool on {told}, or "
+                        f"stop the job with scancel --clusters={told} {job_id}")
         if (batch / "cancel").exists():
-            announce(batch, known)
+            if not last:
+                tell()
             selected = machines.requests(batch, known)
             queue = machines.poll(ref, selected)
             records = state.active()
@@ -236,7 +312,6 @@ def submit(adapter, ref, batch, slots, known, state):
             if safe:
                 machines.cancel(ref, safe)
             raise Error(f"Batch {pool} was cancelled during submission")
-    announce(batch, known)
     return known
 
 

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
+from praxic.workflow import slurm
 from tests.helpers import StudyCase, stranded
 
 SOURCE = Path(__file__).resolve().parents[2]
@@ -58,6 +59,7 @@ print(f"{{number}};cluster")
 SQUEUE = """#!/bin/sh
 cd {home}
 for f in *.pid; do
+  [ -e "$f" ] || continue
   state=$(ps -o stat= -p $(cat $f)) && case $state in Z*) ;; *) echo "${{f%.pid}} RUNNING";; esac
 done
 true
@@ -83,7 +85,7 @@ class SlurmCase(EngineCase):
         self.home = self.root / "slurm"
         self.home.mkdir()
         for name, text in (("sbatch", SBATCH), ("squeue", SQUEUE), ("scancel", SCANCEL),
-                           ("sacct", "#!/bin/sh\n")):
+                           ("sacct", "#!/bin/sh\n"), ("scontrol", "#!/bin/sh\necho ClusterName = cluster\n")):
             path = self.home / name
             path.write_text(text.format(home=str(self.home), python=sys.executable))
             path.chmod(0o755)
@@ -92,6 +94,8 @@ class SlurmCase(EngineCase):
         path = mock.patch.dict(os.environ, PATH=f"{self.home}:{os.environ['PATH']}")
         path.start()
         self.addCleanup(path.stop)
+        slurm._cluster = None
+        self.addCleanup(setattr, slurm, "_cluster", None)
 
     def script(self, name, body):
         """Replace a Slurm command."""

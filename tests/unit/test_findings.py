@@ -345,21 +345,23 @@ class Findings(StudyCase):
         self.study.run()
         os.utime(self.root / "matrix.txt", (1, 1))
         real = praxic.store.time.time
-        self.study.digests.db.execute("DELETE FROM seen")
+        (self.study.home / "digests.json").unlink(missing_ok=True)
         self.study.close()
         home = self.root / ".praxic"
         try:
             home.chmod(0o555)
-            (home / "study.db").chmod(0o444)
+            for name in ("changes", "blobs"):
+                (home / name).chmod(0o555)
             with mock.patch.object(praxic.store.time, "time", lambda: real() + 60):
                 for command in (["status"], ["check"], ["trace", "solution4"], ["verify"],
                                 ["plan"], ["show", "solution4"], ["read", "solve4.threads"]):
                     if command[0] != "read":
                         self.text(*command)
-                self.assertIn("Cannot use the database", self.text("claim", "a", "b", code=2))
+                self.assertIn("Cannot change this study", self.text("claim", "a", "b", code=2))
         finally:
             home.chmod(0o755)
-            (home / "study.db").chmod(0o644)
+            for name in ("changes", "blobs"):
+                (home / name).chmod(0o755)
 
     def test_a_study_moves_together_with_the_files_next_to_it(self):
         with tempfile.TemporaryDirectory() as folder:

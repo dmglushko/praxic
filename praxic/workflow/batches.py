@@ -4,26 +4,30 @@ This module knows nothing about the graph. ``Study`` decides what to run and
 passes a function that imports the results of one batch and reports on it.
 """
 
-import fcntl
+import errno
 import json
 import os
 import platform
 import secrets
 import shutil
 import sqlite3
+import tempfile
 import time
 from collections import Counter
-from contextlib import contextmanager, nullcontext
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from ..graph.records import WITH_POOLS
-from ..store import Error
-from . import engine, failures, machines, submission, supplies
-from .pools import Pool, poll, submitter, submitting
+from .. import machine
+from ..graph.records import NeedsClaim, claimed, takeover
+from ..store import Error, Unclear, block, hash_file
+from . import engine, failures, machines, slurm, submission, supplies
+from .pools import Pool, poll, submitting
 from .state import State
 
 LOCK_TIMEOUT = 2
+FINISH_TIMEOUT = 60  # for a run that has results to import and nothing else to do
 
 
 def _missing_pool(pool):
@@ -47,6 +51,8 @@ class _UnreadableSupplier(Error):
     def __init__(self, pool, batch, problem):
         self.pool = pool
         super().__init__(f"Cannot import inputs from batch {batch}. {problem}")
+class Outdated(Exception):
+    """The plan of a new pool may no longer hold, so look again and make another one."""
 
 
 class Progress(NamedTuple):
@@ -84,8 +90,13 @@ class Batches:
         self.locked = False
         self.passed_on = False  # whether open waits know of the last change, while locked
         self._delivered = []
-        self._issues = {}  # {pool that cannot be read: why}, while locked
-        self._known = {}  # {batch: (folder, manifest)}, while locked
+        self._moved = []  # pools in the archive, which the records learn with the end of our claim
+        self._asked = {}  # queue replies from a look, for the call with a claim that follows at once
+        self._issues = {}  # {pool that cannot be read or judged from here: why}, while locked
+        self._elsewhere = set()  # those of them that are local runs on another machine
+        self._known = {}
+        self._new = None  # the folder of the pool that we are starting
+        self.local_started = False
 
     def path(self, name):
         return self.home / "batches" / name
@@ -98,9 +109,6 @@ class Batches:
         """Pools of a study in an older format, which only the version that submitted them can collect."""
         if self.state.ready:
             return []
-        if self.state.records.version >= WITH_POOLS:
-            return [row["name"] for row in self.state.records.db.execute(
-                "SELECT name FROM pool WHERE NOT archived ORDER BY name")]
         try:
             listed = json.loads((self.home / "active-pools.json").read_bytes())
         except (FileNotFoundError, ValueError):
@@ -108,82 +116,378 @@ class Batches:
         return sorted({*listed, *(p.parent.name for p in self.path("").glob("*/manifest.json"))})
 
     def check_format(self):
-        """The first change to a study in an older format makes it current."""
-        if self.state.ready:
+        """The first change to a study in one file makes it current."""
+        self.state.records.refresh()
+        if self.state.records.in_changes:
             return
         unread = [p.name for p in (self.home / "unreported").glob("*")
                   if (self.history / p.name / "report.json").is_file()]
-        if old := [*self._old(), *self.state.unread(), *unread]:
+        if old := [*self._old(), *self.state.owners(), *self.state.unread(), *unread]:
             raise Error(f"An older version of Praxic still has work here: {', '.join(old)}. "
                         "Collect it with the version that submitted it before changing the study")
 
-    def check_host(self, *, only=None, confirmed=False):
-        """Check before recovery or import. The study lock may be local to this host.
-
-        ``only`` one pool can be controlled whatever state the others are in.
-        """
-        elsewhere = {name: owner["host"] for name, owner in self.state.owners().items()
-                     if owner and owner["host"] != platform.node()}
-        if confirmed and only in elsewhere:
-            return  # Releasing a pool must work, but importing must not race another host.
-        if only is not None and not confirmed:
-            elsewhere = {name: host for name, host in elsewhere.items() if name == only}
-        for name, host in elsewhere.items():
-            raise Error(f"Cannot check local pool {name} from here. Manage it on {host}. "
+    def check_host(self, name, owner):
+        """A local run can only be judged and controlled where its processes are visible."""
+        if owner and not machine.here(owner, self.home):
+            where = owner["host"]
+            same = (", which has the same name as this machine but is another one, a container, or this one before "
+                    "its last restart") if where == platform.node() else ""
+            raise Error(f"Cannot check local pool {name} from here. Manage it on {where}{same}. "
                         f"Use praxic status to inspect it. Only after verifying the run has "
-                        f"stopped on {host}, use praxic collect {name} --confirm-ended")
+                        f"stopped on {where}, use praxic collect {name} --confirm-ended")
 
-    @contextmanager
-    def _file_lock(self, *, wait):
-        with (self.home / "batches.lock").open("a") as lock:
-            deadline = time.monotonic() + LOCK_TIMEOUT
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise Error("Busy: another process is updating batches in this study. Try again") from None
-                    time.sleep(0.01)
-            yield
+    def _claim(self, key, *, wait):
+        """Become the one process on any machine that changes pools and stored copies.
 
-    @contextmanager
+        The lock of this machine only decides between processes here. The claim is a
+        change of the study, so two machines cannot both make it.
+        """
+        claim = {**engine._identity(self.home), "id": key,
+                 "since": time.strftime("%Y-%m-%d %H:%M:%S")}
+        deadline = time.monotonic() + (FINISH_TIMEOUT if wait else LOCK_TIMEOUT)
+        while other := self.state.take(claim):
+            if time.monotonic() >= deadline:
+                raise Error(f"Busy: {claimed(other)} is updating batches in this study since {other['since']} "
+                            f"by its clock. Nothing was changed. {takeover(other)}")
+            while time.monotonic() < deadline and self.state.claim() == other:
+                time.sleep(0.05)
+                self.state.records.refresh(now=True)
+        self.state.records.fence = key
+
+    @block
     def lock(self, *, wait=False, only=None, confirmed=False):
-        """Protect the set of batches across planning, registration and collection."""
-        with self._file_lock(wait=wait):
+        """Change pools or stored copies, as the only one on any machine."""
+        records = self.state.records
+        with records.files.lock("batches", timeout=LOCK_TIMEOUT, wait=wait):
             self.check_format()
-            self.state.records.require_current()
-            self._issues.clear()
-            self._known.clear()
-            for name in self.state.owners():
-                # A collector can die between moving the folder and saying so.
-                if (self.history / name).is_dir() and not self.path(name).exists():
-                    self.state.archive(name)
-            self.check_host(only=only, confirmed=confirmed)
-            for name, record in self.state.active().items():
-                if record.submitter and record.submitter["host"] == platform.node() and not submitting(record):
-                    self.state.update(name, submitter=None)  # Only this host can tell that it died.
-                for batch, info in record.batches.items():
-                    if not info.admitted and only in (None, name):
-                        self._recover_add(self.path(name), batch, info.number)
-            self.locked, self.passed_on = True, False
+            records.require_current()
+            key = secrets.token_hex(4)
             try:
-                yield
-            finally:
-                self.locked = False
+                self._claim(key, wait=wait)
+                try:
+                    self._prepare(only, confirmed)
+                    self.locked = True
+                    yield
+                finally:
+                    self._unclaim(key)
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    self._unclaim(key)  # An interrupt can come right before we did that.
+                raise
 
-    def _recover_add(self, pool, batch, number):
+    @block
+    def looking(self):
+        """Do the same without a claim, as long as there is nothing to change. Otherwise raises ``NeedsClaim``.
+
+        Most polls of a running pool are like that. They then disturb nobody and leave nothing behind.
+        """
+        records = self.state.records
+        self.check_format()
+        records.refresh(now=True)
+        self._asked.clear()
+        try:
+            records.only_look = True
+            self._prepare(None, False)
+            self.locked = True
+            yield
+        finally:
+            records.only_look = self.locked = False
+
+    def _unclaim(self, key):
+        """Whatever was done is done, so this never raises. The next one with a claim can clear it up.
+
+        If someone took the claim from us meanwhile, that was after our last change.
+        """
+        self._asked.clear()
+        self.locked, self.state.records.fence = False, None
+        moved, self._moved = self._moved, []
+        with suppress(Error, OSError):
+            self.state.give_back(key, moved)
+
+    def _prepare(self, only, confirmed):
+        """Finish what an interrupted client left, and find out which pools we cannot use."""
+        self._known = {}
+        self.passed_on = False
+        self._issues.clear()
+        self._elsewhere.clear()
+        self._restore_copies()
+        for name, owner in self.state.owners().items():
+            # A collector can die between moving the folder and saying so.
+            if (self.history / name).is_dir() and not self.path(name).exists():
+                self.state.archive(name)
+            elif not (confirmed and name == only):
+                try:
+                    self.check_host(name, owner)
+                except Error as exc:
+                    self._issues[self.path(name)] = str(exc)
+                    self._elsewhere.add(self.path(name))
+        for name, record in self.state.active().items():
+            try:
+                record = self._reconcile(self.path(name), record)
+            except (submission.NewReceipt, OSError) as exc:
+                self._issues[self.path(name)] = f"Cannot check the job receipt for {name}. {exc}"
+                continue
+            if not (confirmed and name == only) and (problem := foreign(name, record)):
+                self._issues[self.path(name)] = problem
+                self._elsewhere.add(self.path(name))
+                continue
+            for batch, info in record.batches.items():
+                if not info.admitted and only in (None, name):
+                    self._recover_add(self.path(name), batch, info)
+
+    def _reconcile(self, batch, record, *, finished=False):
+        """Keep the last receipt and release the submitter together, even after an interrupt."""
+        if record.owner:
+            return record
+        told = submission.announced(batch)
+
+        def changes(current):
+            fields = submission.receipt(batch, current, told)
+            if current.submitter and (finished or (batch / "ended").exists() or (
+                    machine.here(current.submitter, batch) and not submitting(current, batch))):
+                fields["submitter"] = None
+            return fields
+
+        def work():
+            current = self.state.active().get(batch.name)
+            if current and (fields := changes(current)):
+                self.state.update(batch.name, **fields)
+                return current._replace(**fields)
+            return current or record
+
+        if not changes(record):
+            return record
+        return self.state.records.repeat(work, self.state.edit)
+
+    @staticmethod
+    def leftovers(folder):
+        """Files that nobody has written to for a day, by the clock of the filesystem and not by ours."""
+        if not (found := list(folder.glob(".new-*"))):
+            return set()
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".now-") as probe:
+            now = os.fstat(probe.fileno()).st_mtime
+        old = set()
+        for path in found:
+            with suppress(FileNotFoundError):
+                if now - path.stat().st_mtime > 86400:
+                    old.add(path)
+        return old
+
+    def _restore_copies(self):
+        """Bring back copies that a lost process had moved aside, see ``remove_copies``."""
+        for folder in self._aside.glob("*"):
+            self.still_ours()
+            self._bring_back(folder)
+        # A late machine may have renamed an open copy after its folder was removed.
+        self._restore_open()
+
+    def _restore_open(self, claim=None):
+        for directory in ("blobs", "logs"):
+            for path in (self.home / directory).glob(f".aside-{claim or '*'}-*"):
+                if claim is None:
+                    self.still_ours()
+                self._restore(path, path.name.split("-", 2)[2], directory)
+
+    @property
+    def _aside(self):
+        return self.home / "aside"
+
+    def _restore(self, path, name, directory="blobs"):
+        """Publish the copy before removing its private name. Either step can be repeated."""
+        target = self.home / directory / name
+        target.parent.mkdir(exist_ok=True)
+        with suppress(FileNotFoundError):
+            try:
+                os.link(path, target)
+            except FileExistsError:
+                pass  # The same bytes have already come back.
+            except PermissionError:
+                # Linux can forbid linking another user's read-only file. Keep the
+                # private name until the complete copy has its public name again.
+                if path.parent == target.parent:
+                    os.replace(path, target)
+                    return
+                fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".new-")
+                try:
+                    with os.fdopen(fd, "wb") as out, path.open("rb") as source:
+                        shutil.copyfileobj(source, out)
+                        os.fchmod(out.fileno(), 0o444)
+                    if not name.startswith(".new-") and hash_file(temp) != name:
+                        raise Error(f"The private copy has the wrong contents. Restore it from a backup or "
+                                    f"remove {path} and run again")
+                    os.replace(temp, target)
+                finally:
+                    Path(temp).unlink(missing_ok=True)
+            path.unlink()
+
+    def _bring_back(self, folder):
+        """Whoever was lost may still move one more copy in here, so only an empty folder is removed."""
+        def copies():
+            return [path for path in folder.glob("*") if not path.name.startswith(".nfs")]  # deleted, but still open
+
+        while True:
+            for path in copies():
+                if path.name.startswith("log-"):
+                    self._restore(path, path.name[4:], "logs")
+                else:
+                    self._restore(path, path.name)
+            try:
+                folder.rmdir()
+            except OSError:
+                if copies():
+                    continue
+            return
+
+    def remove_copies(self, paths):
+        """Delete stored copies that nobody needs in the state after ``state.deleting``. Returns their size.
+
+        If a person wrongly said that we are gone, someone may need them again, and we may
+        not see that yet. So they are only moved, until another change proves that the claim is ours.
+        """
+        folder, moved, freed = self._aside / self.state.records.fence, [], 0
+        folder.mkdir(parents=True)
+        try:
+            for path in paths:
+                self.still_ours()
+                with suppress(FileNotFoundError):
+                    size = path.stat().st_size
+                    target = folder / (f"log-{path.name}" if path.parent.name == "logs" else path.name)
+                    try:
+                        os.replace(path, target)
+                    except OSError as exc:
+                        if exc.errno != errno.EBUSY:
+                            raise
+                        # BeeGFS can only rename an open file within its folder. A link followed by
+                        # unlink here would let a late unlink delete a copy that just came back.
+                        target = path.with_name(f".aside-{folder.name}-{path.name}")
+                        self.still_ours()
+                        os.replace(path, target)
+                    moved.append(target)
+                    freed += size
+            if moved:
+                self.state.deleting(False)
+            else:
+                self.still_ours()  # Someone may have taken over, and removed the folder.
+        except BaseException:
+            self._bring_back(folder)
+            self._restore_open(folder.name)
+            raise
+        for path in moved:
+            path.unlink(missing_ok=True)
+        with suppress(OSError):
+            folder.rmdir()
+        return freed
+
+    def busy_elsewhere(self):
+        """A process on another machine that changes pools now, or was lost while it did."""
+        claim = self.state.claim()
+        if not claim or machine.here(claim, self.home):
+            return None
+        return (f"{claimed(claim).capitalize()} is updating batches since {claim['since']} by its clock. "
+                f"Until it finishes, only the graph can change. {takeover(claim)}")
+
+    def take_over(self, key):
+        """A person says that the process with this claim is gone. Praxic itself cannot know."""
+        state = self.state
+        claim = state.claim()
+        if not claim or claim["id"] != key:
+            raise Error(f"No process holds the claim {key!r}" + (
+                f". Now {claimed(claim)} has {claim['id']}" if claim else ", so nothing is waiting for it"))
+        if machine.here(claim, self.home) and machine.running(claim) is not False:
+            raise Error(f"Cannot take over, because {claimed(claim)} is still running. Stop it or try again later")
+        if not state.give_back(key):
+            raise Error("That process has just finished. Try again")
+        with suppress(Error), self.lock():
+            pass  # This brings back copies that it was deleting. If we have to wait, someone else is doing so.
+        return {"taken_over": key, "from": claim["host"], "pid": claim["pid"]}
+
+    def wait_for_others(self):
+        """Start nothing whose results could not be collected, because someone holds the claim and may be lost."""
+        # A concurrent cancellation writes its marker, then may need a full poll to learn which jobs to stop.
+        deadline = time.monotonic() + machines.POLL_TIMEOUT
+        while (claim := self.state.claim()) and claim["id"] != self.state.records.fence:
+            if self.state.over(claim) or time.monotonic() > deadline:
+                raise NeedsClaim  # Then the usual rules and messages apply.
+            time.sleep(0.02)
+            self.state.records.refresh(now=True)
+
+    def still_ours(self):
+        """Check right before changing files. The records check it with every change."""
+        self.state.records.check_fence()
+
+    def _recover_add(self, pool, name, batch):
         """A client died while it gave this batch to the workers. Its complete manifest is there."""
         try:
-            self.admit(pool, engine.addition(pool, number), number, recovering=True)
+            self.admit(pool, engine.addition(pool, batch.number, batch.attempt), batch.number, recovering=True)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._issues[pool] = f"Pool {pool.name} needs attention: {exc}"
 
-    def register(self, batch, operations, *, owner=None, machine=None, follower=None):
-        """List a new pool before its first worker or submission can start."""
-        with self.state.edit():
-            self.state.add_pool(batch.name, owner=owner, jobs=None if owner else [], machine=machine, follower=follower)
+    def new_pool(self):
+        """Where to write a new pool. What earlier attempts of the same call left there is not needed."""
+        self._give_up()
+        batch = engine.new_pool(self.home)
+        if batch.name in self.state.owners() or batch.exists() or (self.history / batch.name).exists():
+            raise Error(f"Pool name {batch.name} is already in use. Try again")
+        return batch
+
+    def created(self, batch):
+        """Only a successful mkdir makes this folder ours to clean up."""
+        self._new = batch, batch.stat()
+
+    @block
+    def starting(self):
+        """If the block fails or is interrupted, its new pool holds up nobody, not even in this process."""
+        self._new = None
+        self.local_started = False
+        try:
+            yield
+        except BaseException as exc:
+            self._give_up(exc)
+            raise
+        self._new = None
+
+    def _give_up(self, exc=None):
+        """Delete a new pool that is certainly not listed. If it is or may be, say that its launcher ended."""
+        new, self._new = self._new, None
+        if not new:
+            return
+        batch, created = new
+        with suppress(Error, OSError):
+            if not os.path.samestat(created, batch.stat()):
+                return
+            with suppress(OSError):
+                (batch / "ended").touch()
+            self.state.records.refresh(now=True)
+            record = self.state.active().get(batch.name)
+            if record and not self.local_started and not record.request and not record.jobs and not isinstance(exc, Unclear):
+                # Before the first request or local worker, no result can be lost.
+                # Take a claim and check again in case someone already collected it.
+                with self.lock(wait=True):
+                    current = self.state.active().get(batch.name)
+                    if current and not current.request and not current.jobs and len(current.batches) == 1:
+                        self.state.drop_pool(batch.name)
+                        self._discard(batch)
+            elif record and record.submitter:
+                self._reconcile(batch, record, finished=True)
+            elif not record and not isinstance(exc, Unclear):
+                shutil.rmtree(batch, ignore_errors=True)
+
+    def register(self, batch, operations, check, **pool):
+        """List a new pool before its first worker or sbatch can start.
+
+        This needs no claim. The change that reserves the operations decides who gets them, and
+        nobody deletes copies while a pool is listed. ``check`` raises if that happened before.
+        """
+        def work():
+            check()
+            if batch.name in self.state.owners():
+                self.state.drop_pool(batch.name)  # Someone found the folder and listed it from its files.
+            if self.state.holders(set(operations)):
+                self.refuse_overlap(set(operations))
+            self.state.add_pool(batch.name, **pool)
             self.state.add_batch(batch.name, batch.name, 0, operations, admitted=True)
+
+        self.state.records.repeat(work, partial(self.state.edit, unclaimed=True))
 
     def progress(self):
         """Read published files only. A launcher may archive its batch as we look."""
@@ -197,7 +501,7 @@ class Batches:
             try:
                 parts = _parts(batch)
                 view = Pool(batch, parts[batch], parts.departed, record).resolve()
-                remote = view.owner and view.owner["host"] != platform.node()
+                remote = view.owner and not machine.here(view.owner, self.home)
                 active = view.running
                 pools[batch.name] = dict(_state(batch, parts), running=active)
                 if view.sizes:
@@ -292,8 +596,11 @@ class Batches:
         if _state(pool, parts)["closed"]:
             raise Error(f"Pool {name} is closed. Use praxic submit for new work")
         record = self.state.active()[name]
-        if submitting(record):
+        if submitting(record, pool):
             raise Error(f"Still submitting {name}. Retry add after submission")
+        if "additions" not in parts[pool]:
+            raise Error(f"An earlier version of Praxic started {name}, and its workers would not see additions of "
+                        "this one. Use praxic submit for new work")
         view = Pool(pool, parts[pool], parts.departed, record)
         poll([view], self.state)
         view.require_known()
@@ -407,7 +714,7 @@ class Batches:
             root = self.path(pool)
             for name, batch in record.batches.items():
                 try:
-                    folder = engine.addition(root, batch.number) if batch.number else root
+                    folder = engine.addition(root, batch.number, batch.attempt) if batch.number else root
                     if not (folder / "supplies").is_dir():
                         continue
                     log = supplies.Log(*self._part(pool, name)).read()
@@ -455,6 +762,8 @@ class Batches:
                         if new:
                             changes[name] = log.at[name] = new  # The next one must not close a circle with it.
                     log.at = old
+                    if changes:
+                        self.still_ours()
                     if not changes or log.publish(changes) or log.turn == turn:
                         break
             except supplies._UNREADABLE:
@@ -569,7 +878,7 @@ class Batches:
         kinds, jobs, records = {}, {}, self.state.active()
         for pool in sorted({at["pool"] for at in commands.awaits.values()}):
             record, root = records[pool], self.path(pool)
-            if record.machine != machine or not record.jobs:
+            if record.machine != machine or not record.jobs or foreign(pool, record):
                 continue
             # Slurm may refuse to wait for a job that ended long ago, and one that left has nothing more to do.
             parts = self._read(root)
@@ -600,6 +909,7 @@ class Batches:
     def close_pool(self, name):
         pool = self.pool(name)
         self._check_pool(pool)
+        self.still_ours()
         try:
             parts = _parts(pool)
             number = parts.next_slot
@@ -615,17 +925,17 @@ class Batches:
             raise Error(f"Cannot confirm closure of {name}. Retry praxic close {name}")
         return {"closed": name}
 
-    def stage(self, folder):
-        """Clear what a client left here that died before it reserved anything."""
-        if folder.exists():
-            self._discard(folder)
-
-    def add(self, pool, folder, number, operations):
-        """Reserve the operations of a complete batch, then offer it to the workers."""
-        self.state.add_batch(pool.name, folder.name, number, operations, admitted=False)
+    def add(self, pool, folder, number, operations, attempt, check):
+        """Reserve the operations of a complete batch, then offer it to the workers. ``check`` as in ``register``."""
+        try:
+            self.state.add_batch(pool.name, folder.name, number, operations, admitted=False, attempt=attempt, check=check)
+        except Outdated:
+            shutil.rmtree(folder.parent, ignore_errors=True)  # This attempt has a folder of its own.
+            raise
         self.admit(pool, folder, number)
 
     def admit(self, pool, folder, number, *, recovering=False):
+        self.still_ours()
         slot = engine.entry(pool, number)
         try:
             os.link(folder / "manifest.json", slot)
@@ -645,6 +955,7 @@ class Batches:
             except OSError:
                 closed = False
             if not closed:
+                self.still_ours()
                 raise Error(f"Cannot confirm addition to {pool.name}: {exc}. "
                             f"Run praxic collect {pool.name} before retrying") from None
             self._withdraw(folder)
@@ -653,37 +964,21 @@ class Batches:
             raise Error(f"Pool {pool.name} closed during add. Use praxic submit for new work") from None
         self.state.admitted(folder.name)
 
-    @contextmanager
-    def unstarted(self, pool):
-        """Set up a new pool. If anything goes wrong, nobody can have started it, so leave nothing reserved."""
-        try:
-            yield
-        except BaseException:
-            self.state.drop_pool(pool.name)
-            if pool.exists():
-                self._discard(pool)
-            raise
-
     def _withdraw(self, folder):
         """The workers never got this batch."""
+        self.still_ours()
         self.state.drop_batch(folder.name)
         self._discard(folder)
+        self.still_ours()
+        with suppress(OSError):
+            folder.parent.rmdir()
 
-    @contextmanager
-    def submission(self, batch, bring_in, adapter, ref):
-        """Take this under the study lock. If this process dies, any client can take over."""
-        process, done = submitter()
-        self.state.update(batch.name, submitter=process)
+    def submit(self, batch, slots, done, bring_in, adapter, ref):
+        """Start the workers of a pool that names us as its submitter. If this process dies, any client here can go on."""
         known = []
         try:
-            yield lambda slots: submission.submit(adapter, ref, batch, slots, known, self.state)
-        except BaseException as exc:
-            record = self.state.active().get(batch.name)
-            if record and not known and not record.request:  # we never asked for a job
-                with self.lock(wait=True), self.unstarted(batch):
-                    raise
-            if not isinstance(exc, Error):
-                raise
+            return submission.submit(adapter, ref, batch, slots, known, self.state)
+        except (Error, OSError) as exc:
             if known:
                 told = f"{exc}. Already submitted {', '.join(known)}. Run praxic collect {batch.name}"
                 if isinstance(exc, machines.Rejected):
@@ -697,11 +992,9 @@ class Batches:
                 done()
                 self.state.update(batch.name, submitter=None)
                 report = self._collect(bring_in, {batch: self._read(batch)})[batch.name]
-                self._acknowledge(batch.name, _problems(batch.name, report))
+            self.deliver(batch.name, _problems(batch.name, report))
+            self.hand_over()
             raise machines.Rejected(f"{exc}. See praxic collect {batch.name}", later=exc.later) from None
-        finally:
-            done()
-            self.state.update(batch.name, submitter=None)
 
     def _cancel_warning(self, name):
         """Other batches that still need an unpublished result of this pool."""
@@ -720,6 +1013,7 @@ class Batches:
                     raise Error(f"{name} shares its workers. To stop the entire pool run praxic cancel {pool}")
             raise Error(f"There is no batch {name!r}")
         record = pools[name]
+        self.check_host(name, record.owner)
         try:
             manifest = engine.load(batch)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -738,10 +1032,13 @@ class Batches:
         detail = f". {dependents}" if dependents else ""
         marker_error = None
         try:
+            self.still_ours()
             engine.cancel(batch)  # Tell workers before relying on any adapter call.
         except OSError as exc:
             marker_error = f"Could not ask workers to stop through the study folder ({exc})"
         marker = marker_error or "Cancellation marked for the workers in the study folder"
+        if problem := foreign(name, record):
+            raise Error(f"{marker}. {problem}")
         view = Pool(batch, manifest, record=record)
         try:
             poll([view], self.state)
@@ -759,7 +1056,11 @@ class Batches:
             raise Error(f"{marker}. {view.unchecked}. Retry praxic cancel {name}{detail}")
         jobs = dict(sorted(view.cancellable.items()))
         if jobs:
+            # Even a failed poll may have outlasted the last submission reply.
+            if problem := foreign(name, self._reconcile(batch, record)):
+                raise Error(f"Cancellation marked. {problem}")
             try:
+                self.still_ours()
                 machines.cancel(view.machine, jobs)
             except Error as exc:
                 raise Error(f"{marker}. {exc}. Retry praxic cancel {name}{detail}") from None
@@ -770,7 +1071,8 @@ class Batches:
         unsent = None
         if not jobs and view.machine and view.running:
             unsent = "Asked workers to stop through the study folder. Check queued jobs directly."
-        notices = dependents, damage, marker_error, ended, unsent, view.unknown, *view.doubts, self._unread_warning({name})
+        submitting_there = f"{view.elsewhere} may still be submitting a job" if view.elsewhere else None
+        notices = dependents, damage, marker_error, ended, unsent, submitting_there, view.unknown, *view.doubts, self._unread_warning({name})
         if warnings := [w for w in notices if w]:
             report["warnings"] = warnings
         return report
@@ -779,8 +1081,6 @@ class Batches:
 
     def collect(self, bring_in, name=None, *, confirm_ended=False, set_aside=False):
         """Report on active batches, or on a named one even after it ended."""
-        if (confirm_ended or set_aside) and name is None:
-            raise Error("Name the batch whose submission you checked")
         if name is None:
             batches = self._readable()
             reports = {**self._unread(), **self._collect(bring_in, batches, independent=True)}
@@ -789,8 +1089,6 @@ class Batches:
         else:
             parent, _, suffix = name.rpartition(".")
             if parent and suffix.isdigit():
-                if confirm_ended or set_aside:
-                    raise Error(f"Name the whole pool, {parent}")
                 full = self._collect_one(bring_in, parent, False)[parent]
                 if name not in full.get("additions", {}):
                     raise Error(f"There is no batch {name!r}")
@@ -864,20 +1162,38 @@ class Batches:
         """A crash during recursive removal must not leave a partial active batch."""
         retired = self.home / "discard" / secrets.token_hex(12)
         retired.parent.mkdir(exist_ok=True)
+        self.still_ours()
         batch.rename(retired)
         # The study lock also covers earlier, interrupted removals.
         for folder in retired.parent.iterdir():
+            self.still_ours()
             shutil.rmtree(folder)
 
-    def _collect_one(self, bring_in, name, confirm_ended, set_aside=False):
+    def check_name(self, name):
+        """Whether someone can confirm that this pool ended. Changes nothing."""
+        if name is None:
+            raise Error("Name the batch whose submission you checked")
+        parent, _, suffix = name.rpartition(".")
+        if parent and suffix.isdigit():
+            raise Error(f"Name the whole pool, {parent}")
+        self._archived(name)
+
+    def _archived(self, name):
+        """Whether only a report is left of this pool. Raises if there is no such pool."""
         if not name or Path(name).name != name or name == "..":
             raise Error(f"Invalid batch name {name!r}")
         pool = self.path(name)
+        if name in self.state.owners() or (pool / "manifest.json").is_file():
+            return False
+        if not pool.exists() and ((self.history / name).is_dir() or name in self.state.unread()):
+            return True
+        raise Error(f"There is no batch {name!r}")
+
+    def _collect_one(self, bring_in, name, confirm_ended, set_aside=False):
+        if self._archived(name):
+            return {name: self._saved(name)}
+        pool = self.path(name)
         if name not in self.state.owners():
-            if not pool.exists() and ((self.history / name).is_dir() or name in self.state.unread()):
-                return {name: self._saved(name)}
-            if not (pool / "manifest.json").is_file():
-                raise Error(f"There is no batch {name!r}")
             self._adopt(pool, confirmed=confirm_ended or set_aside)
         if confirm_ended or set_aside:
             if not pool.exists():
@@ -915,26 +1231,32 @@ class Batches:
         except (OSError, ValueError) as exc:
             raise Error(f"Cannot restore {pool.name} from imported.json ({exc}). Restore the saved file first") from None
         told = submission.announced(pool)
-        with self.state.edit():
+        def work():
             self.state.drop_pool(pool.name)  # It may have been archived before.
             self.state.add_pool(pool.name, owner=owner, jobs=None if owner else told.jobs,
-                                request=told.request, outcomes=told.outcomes, machine=parts[pool].get("machine"))
+                                request=told.request, outcomes=told.outcomes, cluster=told.cluster,
+                                machine=parts[pool].get("machine"))
             for folder, manifest in parts.items():
                 number = 0 if folder == pool else int(folder.name.rpartition(".")[2])
                 saved = batches.get(folder.name, {})
                 self.state.add_batch(pool.name, folder.name, number, manifest["order"], admitted=True,
-                                     reserve=saved.get("reserved"))
+                                     attempt=manifest.get("attempt"), reserve=saved.get("reserved"))
                 if "report" in saved:
                     self.state.save_report(folder.name, saved["report"], ())
-        self.check_host(only=pool.name, confirmed=confirmed)
+
+        self.state.records.repeat(work, self.state.edit)
+        if not confirmed:
+            self.check_host(pool.name, owner)
 
     def _release_missing(self, pool):
         """Only explicit confirmation of this exact pool can release a missing directory."""
         error = self._refuse_live(pool)
         # A cached negative lookup cannot distinguish a moved pool from a
         # temporarily invisible one. Exclusive creation reaches the server.
+        self.still_ours()
         try:
             pool.mkdir(parents=True)
+            self.still_ours()
             pool.rmdir()
         except OSError as exc:
             raise Error(f"Cannot confirm the absence of pool {pool.name}: {exc}. Retry when visible") from None
@@ -952,12 +1274,15 @@ class Batches:
         """The way out if a pool cannot be collected. Keep all its files, but let the work run again."""
         error = self._refuse_live(pool)
         record = self.state.active()[pool.name]
+        self.still_ours()
         if record.jobs is not None:
             self._preserve(pool, "jobs.json")
             # After release only jobs.json can tell a returning pool about disputed numbers.
-            submission.announce(pool, record.jobs, record.request, record.outcomes)
+            submission.announce(pool, record.jobs, record.request, record.outcomes, record.cluster, before=self.still_ours)
         # If the folder comes back, never import again what a newer result may have replaced.
+        self.still_ours()
         self._preserve(pool, "imported.json")
+        self.still_ours()
         engine.save(pool / "imported.json", {
             name: {"reserved": sorted(batch.reserved), "report": self.state.report(name)}
             for name, batch in record.batches.items() if len(batch.reserved) < len(batch.operations)})
@@ -965,6 +1290,7 @@ class Batches:
         kept.parent.mkdir(exist_ok=True)
         if kept.exists():
             kept = kept.with_name(f"{pool.name}-{secrets.token_hex(3)}")
+        self.still_ours()
         pool.rename(kept)
         return self._released(pool, f"Pool set aside. Its files are in {kept.relative_to(self.home.parent)}. If they "
                                     f"can be read again, move the folder back to .praxic/batches/{pool.name} "
@@ -973,18 +1299,23 @@ class Batches:
     def _refuse_live(self, pool):
         """Confirmation never overrides a job or worker we can see. Return any queue error."""
         record = self.state.active()[pool.name]
-        if submitting(record):
+        if submitting(record, pool):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
         selected = machines.requests(pool, record.jobs or (), (record.request or {}).get("name"))
+        problem = foreign(pool.name, record)
+        # Known foreign numbers can belong to unrelated jobs here. A matching name is still a veto.
+        if problem and slurm.cluster():
+            selected = {}
         queue = machines.poll(record.machine, selected, check=pool) if record.machine else machines.Queue()
-        self.state.remember_disputes(pool, record, selected, queue)
+        if not problem:
+            self.state.remember_disputes(pool, record, selected, queue)
         queue.refuse_live(pool, selected)
-        if record.owner and engine._alive_here(record.owner):
+        if record.owner and engine._alive_here(record.owner, pool):
             raise Error(f"Pool {pool.name} still has active work. The run with PID {record.owner['pid']} on "
                         f"{record.owner['host']} is still active. Stop it or retry later")
         if sign := engine.seen_alive(pool):
             raise Error(f"Pool {pool.name} still has active work. {sign}. Stop it or retry later")
-        return queue.error
+        return problem or queue.error
 
     def _released(self, pool, stopped, error):
         self.state.drop_pool(pool.name)
@@ -1004,10 +1335,18 @@ class Batches:
             raise Error(f"No active pool {pool.name!r}. See praxic collect {pool.name}")
         try:
             return _parts(pool, given)
-        except supplies._UNREADABLE as exc:
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if moved := self._moved_away(pool):
+                raise moved from None
             self._issues[pool] = (f"Pool {pool.name} needs attention: {exc}. {_restore(pool)}"
                                   if pool.exists() else _missing_pool(pool))
         raise Error(self._issues[pool])
+
+    def _moved_away(self, pool):
+        """An error if a process that was taken over right before archived this pool. The next call records that."""
+        if not pool.exists() and (self.history / pool.name).is_dir():
+            return Error(f"Pool {pool.name} has just moved to the archive. Try again")
+        return None
 
     def _readable(self):
         """{pool: batches}. The others need attention, but hold up only their own operations."""
@@ -1022,13 +1361,13 @@ class Batches:
     def _collect(self, bring_in, batches, *, confirm_ended=False, automatic=False, independent=False):
         records = self.state.active()
         for batch in batches:
-            if automatic and submitting(records[batch.name]):
+            if automatic and submitting(records[batch.name], batch):
                 raise Error(f"Busy: another process is submitting batch {batch.name}. Try again")
         reports, suppliers = {}, supplies.Suppliers(self.home)
         try:
             views = {b: Pool(b, parts[b], parts.departed, records[b.name], confirmed=confirm_ended)
                      for b, parts in batches.items()}
-            poll(views.values(), self.state, collecting=True, independent=independent)
+            poll(views.values(), self.state, collecting=True, independent=independent, asked=self._asked)
             if automatic:
                 for view in views.values():
                     if not view.pending:
@@ -1044,15 +1383,7 @@ class Batches:
                 continue
             try:
                 parts = batches[batch]
-                report = _pool_report(self.state, batch, parts, self._with_supplies(bring_in), view.running,
-                                      release=not view.submitting and not view.unknown)
-                report.update(jobs=view.jobs, job_ids=view.ids, running=view.running)
-                if view.doubts:
-                    for part in _reports(report):
-                        part.setdefault("warnings", []).extend(view.doubts)
-                if view.conflicts:
-                    for part in _reports(report):
-                        part["worker_conflicts"] = list(view.conflicts.values())
+                report = self._import(batch, parts, view, bring_in)
                 rows = view.rows
                 if rows:
                     report["machine"] = view.machine
@@ -1133,29 +1464,57 @@ class Batches:
                 except Error as exc:
                     raise _UnreadableSupplier(self.path(pool), batch, exc) from None
                 # Leave the report and the release to a collection of that batch.
-                _report(self.state, self.path(pool), source, theirs, together, True, False, [], used=used)
+                done = set(theirs["order"]) - self.state.reserved(batch)
+                _report(self.state, self.path(pool), source, theirs, together, True, False, done, [], {}, used=used)
             return bring_in(folder, manifest, results)
 
         return together
 
+    def _import(self, batch, parts, view, bring_in):
+        """The graph, the failures, the released operations and what will be in the report change in one step."""
+        found = _look(self.state, batch, parts, view.running)
+
+        def work():
+            report = _pool_report(self.state, batch, parts, self._with_supplies(bring_in), view.running, found,
+                                  release=not view.submitting and not view.unknown)
+            report.update(jobs=view.jobs, job_ids=view.ids, running=view.running)
+            if view.doubts:
+                for part in _reports(report):
+                    part.setdefault("warnings", []).extend(view.doubts)
+            if view.conflicts:
+                for part in _reports(report):
+                    part["worker_conflicts"] = list(view.conflicts.values())
+            if not view.running:  # The folder moves next. If that is all we get to do, the problems are known.
+                self.state.update(batch.name, problems=sorted(_problems(batch.name, report)))
+            return report
+
+        return self.state.records.repeat(work, self.state.edit)
+
     def _interrupted(self, reports, exc, batch=None):
         """Name every known problem along with the error that stopped collection."""
-        message = f"Cannot collect batch {batch.name}: {exc}" if batch else str(exc)
+        message = f"Cannot collect batch {batch.name}: {self._moved_away(batch) or exc}" if batch else str(exc)
         known = {**self._unread(), **reports}
         pending = {name: keys for name, report in known.items() if (keys := self._outstanding(name, report))}
         return Error(". ".join([message, *_notices(known, pending)]))
 
     # Reports ----------------------------------------------------------------
 
+    def finish_moves(self):
+        """Free the operations of collected pools when a follower needs them before releasing its claim."""
+        while self._moved:
+            self.state.archive(self._moved[-1])
+            self._moved.pop()
+
     def _archive(self, batch, report):
         """Publish the report together with the original logs and worker results."""
+        self.still_ours()
         destination = self.history / batch.name
         destination.parent.mkdir(exist_ok=True)
         report["archive"] = str(destination.relative_to(self.home.parent))
         engine.save(batch / "report.json", report)
-        self.state.update(batch.name, problems=sorted(_problems(batch.name, report)))
+        self.still_ours()
         batch.rename(destination)
-        self.state.archive(batch.name)
+        self._moved.append(batch.name)
 
     def _saved(self, name):
         """The final report. If its file is lost, the database still knows what went wrong."""
@@ -1181,22 +1540,52 @@ class Batches:
         self.deliver(name, _problems(name, report))
 
     def deliver(self, name, keys):
-        """Acknowledge only the outcomes this caller actually received."""
-        if not keys:
-            return
-        if self.defer:
+        """Acknowledge only the outcomes this caller actually received. They count from ``acknowledge`` on."""
+        if keys:
             self._delivered.append((name, keys))
-        else:
-            self._acknowledge(name, keys)
-
-    def _acknowledge(self, name, keys):
-        self.state.deliver(name, keys)
 
     def acknowledge(self):
-        """After the CLI printed its reports. Only what it printed counts, whatever was collected since."""
-        with self.state.edit() if self._delivered else nullcontext():
-            while self._delivered:
-                self._acknowledge(*self._delivered.pop())
+        """After the reports are out. Only what was in them counts, whatever was collected since."""
+        def work():
+            for name, keys in self._delivered:
+                self.state.deliver(name, keys)
+
+        try:
+            if self._delivered:
+                self.state.records.repeat(work, self.state.edit)
+        finally:
+            self._delivered.clear()
+
+    @block
+    def delivering(self):
+        """What the block delivers counts once the claim is given back. An ``Error`` tells its caller too."""
+        self.forget_delivery()
+        try:
+            yield
+        except Error:
+            self.hand_over()
+            raise
+        self.hand_over()
+
+    def forget_delivery(self):
+        """Nothing that an earlier call left counts as delivered."""
+        self._delivered.clear()
+
+    def hand_over(self):
+        """Python callers have a report as soon as it is returned. If this fails, they see its failures again."""
+        if not self.defer:
+            with suppress(Error, OSError):
+                self.acknowledge()
+
+
+def foreign(name, record):
+    """Why the scheduler here says nothing for certain about these jobs, or None."""
+    if not record.cluster or (here := slurm.cluster()) == record.cluster:
+        return None
+    return (f"The jobs of pool {name} are on the Slurm cluster {record.cluster}, and this machine "
+            f"{f'uses {here}' if here else 'cannot tell which one it uses, as scontrol show config does not say. Try again'}. "
+            f"Both can use the same job numbers. Manage the pool on {record.cluster}. Only after verifying there that its "
+            f"jobs ended, use praxic collect {name} --confirm-ended")
 
 
 def _problems(name, report):
@@ -1283,7 +1672,7 @@ def _operations(batch, manifest, results, active, pool, claim_names):
                 continue
             worker = engine._heartbeat(pool, batch / "claims" / claim, snapshot=True)
             if worker and not worker.get("left") and (
-                worker["host"] != platform.node() or engine._alive_here(worker)
+                not machine.here(worker, pool) or engine._alive_here(worker, pool)
             ):
                 claims.add(int(index))
     for index, name in enumerate(manifest["tasks"]):
@@ -1374,7 +1763,7 @@ def _parts(pool, expected=None):
         if "departed" in record:
             parts.departed.add(record["departed"])
         else:
-            folder = engine.addition(pool, parts.next_slot)
+            folder = engine.addition(pool, parts.next_slot, record.get("attempt"))
             parts[folder] = engine._manifest(folder, record)
         parts.next_slot += 1
     if expected is not None and (unseen := expected - {folder.name for folder in parts}):
@@ -1397,17 +1786,27 @@ def _released(report):
             or (state == "blocked" and not damaged)}
 
 
-def _pool_report(state, pool, parts, bring_in, running, *, release=True):
-    claims = _claims(parts, running)
-    report = _report(state, pool, pool, parts[pool], bring_in, running, release, claims[pool])
+def _look(state, pool, parts, running):
+    """{folder: (operations that were released before, claims, results)}, read before the change that needs them."""
+    claims, found = _claims(parts, running), {}
+    for folder, manifest in parts.items():
+        done = set(manifest["order"]) - state.reserved(folder.name)
+        # A local run too can be recovered from another host on shared storage.
+        found[folder] = done, claims[folder], (
+            None if len(done) == len(manifest["order"]) else engine.results(folder, manifest, final=not running))
+    return found
+
+
+def _pool_report(state, pool, parts, bring_in, running, found, *, release=True):
+    report = _report(state, pool, pool, parts[pool], bring_in, running, release, *found[pool])
     report.update(_state(pool, parts), pool=pool.name)
     if not running:
         report["closed"] = True
     for folder, manifest in parts.items():
         if folder == pool:
             continue
-        part = _report(state, pool, folder, manifest, bring_in, running, release, claims[folder])
-        part.update(pool=pool.name, directory=f"additions/{folder.name}")
+        part = _report(state, pool, folder, manifest, bring_in, running, release, *found[folder])
+        part.update(pool=pool.name, directory=str(folder.relative_to(pool)))
         report.setdefault("additions", {})[folder.name] = part
         if "warnings" in part:
             report.setdefault("warnings", []).extend(part["warnings"])
@@ -1418,14 +1817,17 @@ def _pool_report(state, pool, parts, bring_in, running, *, release=True):
     return report
 
 
-def _report(state, pool, batch, manifest, bring_in, running, release, claims, used=None):
+def _report(state, pool, batch, manifest, bring_in, running, release, done, claims, results, used=None):
+    supplies_used = used is not None
     used = used or {}  # command -> outputs and digests another batch received, empty for a failure
     previous = state.report(batch.name)
-    done = set(manifest["order"]) - state.reserved(batch.name)
-    if len(done) == len(manifest["order"]):
+    if done != set(manifest["order"]) - state.reserved(batch.name):
+        raise Error("Busy: another process collected at the same time. Try again")
+    if results is None:
         return previous
     # A local run too can be recovered from another host on shared storage.
-    results = engine.results(batch, manifest, final=not running, used=used)
+    if supplies_used:
+        results = engine.results(batch, manifest, final=not running, used=used)
     # A worker already used these outputs. A missing or damaged publication cannot
     # be treated as an unfinished command when importing what depended on it.
     for name, expected in used.items():

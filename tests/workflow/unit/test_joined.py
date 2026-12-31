@@ -1,6 +1,8 @@
 """What crosses pool and study boundaries."""
 
+import errno
 import os
+import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
@@ -11,6 +13,7 @@ from praxic.graph.records import VERSION
 from praxic.unattended import Follower
 from praxic.workflow import machines
 from tests.helpers import downgrade
+from tests.machines import on
 from tests.unit.test_decisions import DecisionCase, step
 from tests.workflow.unit.test_machines import DELAYED
 from tests.workflow.unit.test_supplies import QueueCase
@@ -53,6 +56,25 @@ class Together(Installed):
         self.script("squeue", "")
         self.assertEqual(s.collect(waiting)[waiting]["ran"], ["make-solve"])
         self.assertEqual(s.read("solve"), b"MESH 1\n")
+
+    def test_a_poll_before_the_claim_cannot_clear_a_dispute_that_another_machine_saw_later(self):
+        s, installed = self.study, self.install()
+        pool = s.submit("mesh", machine="lab")["pool"]
+        listing, lock = installed / "listing", s.batches.lock
+        listing.write_text(f"praxic-{pool} 1 down")
+
+        def meanwhile(**options):
+            listing.write_text("someone-else 1 up")
+            with on("other"), open_study(self.root) as other:
+                self.assertTrue(other.collect(pool)[pool]["running"])
+                self.assertEqual(other.batches.state.active()[pool].outcomes["disputes"], {"1": "someone-else"})
+            listing.write_text("")  # The next poll cannot settle the dispute.
+            return lock(**options)
+
+        with patch.object(s.batches, "lock", meanwhile), on("first"):
+            self.assertTrue(s.collect(pool)[pool]["running"])
+        self.assertEqual(s.batches.state.active()[pool].outcomes["disputes"], {"1": "someone-else"})
+        self.assertFalse((s.batches.path(pool) / "started-0").exists())
 
     def test_import_of_a_part_tells_the_reader_what_was_waiting(self):
         s = self.study
@@ -225,14 +247,66 @@ class Together(Installed):
         self.assertFalse(s.collect(supplier)[supplier]["running"])
         self.assertTrue(self.answer(waiting, machines.poll))
 
+    def test_an_import_rechecks_copies_after_a_concurrent_clean_and_briefly_stale_reads(self):
+        s = self.study
+        s.run("mesh")
+        with open_study(self.root / "mine", create=True) as mine:
+            key = mine.blobs.put(s.read("mesh"))
+            lock, put = mine._batch_lock, mine.blobs.put_file
+            tried = []
+
+            def race():
+                with on("other"), open_study(mine.root) as other:
+                    other.clean()
+                self.assertFalse(mine.blobs.has(key))
+                return lock()
+
+            def stale(path, expected):
+                if expected == key:
+                    tried.append(path)
+                    if len(tried) == 1:
+                        raise OSError(errno.ESTALE, "stale")
+                    if len(tried) == 2:
+                        return "wrong"
+                return put(path, expected)
+
+            with patch.object(mine, "_batch_lock", race), patch.object(mine.blobs, "put_file", stale):
+                mine.import_study(self.root, "sent")
+            self.assertEqual(len(tried), 3)
+            self.assertEqual(mine.read("sent/mesh"), b"mesh 1\n")
+
+    def test_a_recovered_ticket_is_saved_once_when_an_editor_writes_first(self):
+        s = self.study
+        self.script("sbatch", "exit 1")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            s.submit("mesh")
+        pool, = s.status()["running"]
+        self.script("squeue", f"echo 48 RUNNING praxic-{pool}")
+        add, raced = s.records.files.add, []
+
+        def compete(number, change, **options):
+            if not raced and any("UPDATE pool SET jobs" in sql for sql, args in change["sql"]):
+                raced.append(number)
+                with on("writer"), open_study(self.root) as other:
+                    other.tag("check", "mesh")
+            return add(number, change, **options)
+
+        with patch.object(s.records.files, "add", compete), on("reader"):
+            self.assertEqual(s.collect(pool)[pool]["job_ids"], ["48"])
+        self.assertTrue(raced)
+        self.assertIn("check", s.tags())
+        self.assertEqual(s.batches.state.active()[pool].jobs, ["48"])
+
     def test_the_adapter_prototypes_format_12_is_not_the_tag_format(self):
         s = self.study
         downgrade(s, 11)
-        s.records.db.execute("ALTER TABLE pool ADD COLUMN machine TEXT")
-        s.records.db.execute("PRAGMA user_version = 12")
+        with sqlite3.connect(s.home / "study.db") as db:
+            db.execute("ALTER TABLE pool ADD COLUMN machine TEXT")
+            db.execute("PRAGMA user_version = 12")
         with self.assertRaisesRegex(Error, "machine adapter prototype"):
             open_study(s.root)
-        self.assertEqual(s.records.version, 12)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+        db.close()
 
     def test_an_installed_slurm_adapter_holds_jobs_only_on_its_own_queue(self):
         installed = self.install()
@@ -247,16 +321,19 @@ class Together(Installed):
     def test_older_studies_keep_tags_and_imports_and_refuse_outstanding_work(self):
         away = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.study.tag("source", "size")
-        for version in (10, 11, 12, 13, 14):
+        for version in (10, 11, 12, 13, 14, 15):
             with self.subTest(version=version), open_study(away / str(version), create=True) as s:
                 s.import_study(self.root, "base")
                 downgrade(s, version)
                 if version >= 11:
-                    s.records.db.execute("INSERT INTO pool (name, archived) VALUES ('old', 1)")
+                    with sqlite3.connect(s.home / "study.db") as db:
+                        db.execute("INSERT INTO pool (name, archived) VALUES ('old', 1)")
                     with self.assertRaisesRegex(Error, "version that submitted"):
                         s.value("extra", 1)
                     self.assertEqual(s.records.version, version)
-                    s.records.db.execute("DELETE FROM pool WHERE name='old'")
+                    with db:
+                        db.execute("DELETE FROM pool WHERE name='old'")
+                    db.close()
                 with open_study(s.root, read_only=True) as reader:
                     self.assertEqual(bool(reader.tags()), version >= 12)
                     self.assertEqual(bool(reader.records.imported()), version >= 13)
@@ -383,6 +460,93 @@ class Decisions(DecisionCase, Installed):
         self.assertEqual(len((installed / "calls").read_text().splitlines()), 2)
         self.assertCountEqual(result["ran"], ["make-mesh", "make-solve", "pick", "a"])
 
+    def test_a_rejected_step_never_reappears_when_another_machine_replays_the_changes(self):
+        s = self.study
+        self.decide("pick", step("first", x=1), step("wrong", x=2, use="unknown"))
+        with open_study(self.root) as other:
+            self.assertFalse(s.run("pick")["succeeded"])
+            with on("other"):
+                self.assertNotIn("first.out", other.names())
+                self.assertNotIn("first", other.records.ops)
+                self.assertEqual(other.show("pick.next")["state"], "not followed")
+                other.tag("repair", "pick.next")
+            self.says("pick", step("first", x=3))
+            self.assertTrue(s.run(select="repair")["succeeded"])
+            self.assertEqual(other.read("first.out"), b"3")
+
+    def test_an_import_rechecks_local_edits_when_someone_else_publishes_first(self):
+        s = self.study
+        self.decide("pick", step("a", "one"))
+        s.tag("later", "pick.next", hide=True)
+        s.run("pick")
+        part = self.root / "part"
+        s.extract(part, ["a.out"])
+        with open_study(self.root / "mine", create=True) as mine, open_study(mine.root) as other:
+            add, raced = mine.records.files.add, []
+
+            def compete(number, change, **options):
+                if not raced and any("INTO imported" in sql for sql, args in change["sql"]):
+                    raced.append(number)
+                    with on("writer"):
+                        other.value("private", 7)
+                        other.tag("keep", "private")
+                return add(number, change, **options)
+
+            with patch.object(mine.records.files, "add", compete), on("reader"):
+                mine.import_study(part, "sent")
+            self.assertTrue(raced)
+            self.assertEqual(other.read("sent/a.out"), b"1")
+            self.assertEqual(mine.read("private"), b"7")
+            self.assertTrue({"sent/later", "keep"} <= other.tags().keys())
+            self.assertTrue(other.records.imported())
+
+    def test_two_followers_take_turns_with_an_editor_and_submit_each_step_once(self):
+        s, launch, turns = self.study, Follower._launch, []
+        self.decide("pick", step("a", "one"))
+        s.tag("later", "pick.next")
+        (self.home / "queue").touch()
+        with open_study(self.root) as other:
+            def interleave(follower):
+                launch(follower)
+                turns.append(follower.study)
+                self.assertLess(len(turns), 10)
+                if len(turns) == 1:
+                    with on("second"):
+                        other.tag("checked", "one")
+                        self.assertTrue(other.follow(select="later", every=0.01, idle_seconds=0)["succeeded"])
+                elif follower.study is other:
+                    for pool in follower._own():
+                        job, = other.batches.state.active()[pool].jobs
+                        self.work(pool, slot=0)
+                        self.gone(job, state="COMPLETED")
+
+            with patch.object(Follower, "_launch", interleave), on("first"):
+                self.assertTrue(s.follow(select="later", idle_seconds=0, every=0.01)["succeeded"])
+        self.assertIn("checked", s.tags())
+        self.assertEqual(len(list(self.home.glob("*.args"))), 2)
+        self.assertEqual(s.read("a.out"), b"1")
+
+    def test_a_follower_that_loses_its_claim_cannot_reserve_or_submit_the_job(self):
+        s = self.study
+        self.decide("pick", step("a", "one"))
+        s.tag("later", "pick.next")
+        register = s.batches.register
+        (self.home / "queue").touch()
+
+        def overtake(*args, **options):
+            with on("second"), open_study(self.root) as other:
+                other.take_over(other.batches.state.claim()["id"])
+                other.tag("peer", "pick.next")
+            return register(*args, **options)
+
+        with patch.object(s.batches, "register", overtake), on("first"), patch("praxic.unattended.PATIENCE", 0):
+            with self.assertRaisesRegex(Error, "took over"):
+                s.follow(select="later", idle_seconds=0, every=0.01)
+        self.assertIn("peer", s.tags())
+        self.assertFalse(s.batches.active())
+        self.assertFalse(list(self.home.glob("*.args")))
+        self.assertTrue(s.run(select="later")["succeeded"])
+
     def test_follow_never_submits_to_an_unreachable_machine(self):
         s, installed = self.study, self.install()
         self.decide("pick", step("a", "one"))
@@ -443,7 +607,10 @@ class Decisions(DecisionCase, Installed):
 
     def test_the_decision_prototype_is_not_the_parts_format(self):
         s = self.study
-        s.records.db.execute("PRAGMA user_version = 13")
+        downgrade(s, 13)
+        with sqlite3.connect(s.home / "study.db") as db:
+            db.execute("ALTER TABLE data ADD COLUMN followed TEXT")
+        db.close()
         with self.assertRaisesRegex(Error, "decisions prototype"):
             open_study(s.root)
         self.assertEqual(s.records.version, 13)

@@ -1,5 +1,6 @@
 """Slurm commands, resource policy and evidence from its queue and accounting."""
 
+import os
 import re
 import subprocess
 
@@ -7,6 +8,10 @@ from ..store import Error
 from . import machines
 from .machines import Rejected
 
+_cluster = None  # stays the same while this process runs
+_CLUSTERS = "SBATCH_CLUSTERS", "SLURM_CLUSTERS"
+_MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
+_DEFAULT_MIB_PER_CPU = 2048
 ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
           "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"}
 _CONTROLLER = "sbatch: error: Batch job submission failed: "
@@ -49,9 +54,14 @@ def _refused(stderr, details):
     )
 
 
+def _environment():
+    """Without the settings that send a request to another cluster."""
+    return {k: v for k, v in os.environ.items() if k not in _CLUSTERS}
+
+
 def _call(*argv, timeout=60):
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=_environment())
     except FileNotFoundError:
         raise Rejected(f"{argv[0]} is not installed here") from None
     except OSError as exc:
@@ -83,10 +93,27 @@ def _dependency(extra):
                for flag in extra for key in [flag.partition("=")[0]])
 
 
+def cluster():
+    """The name of the Slurm cluster that this machine uses, or None if we cannot tell."""
+    global _cluster
+    if _cluster is None:
+        try:
+            config = subprocess.run(["scontrol", "show", "config"], capture_output=True, text=True, timeout=10,
+                                    env=_environment())
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        found = re.search(r"^\s*ClusterName\s*=\s*(\S+)", config.stdout, re.MULTILINE)
+        _cluster = found and found[1]
+    return _cluster
+
+
 def check_extra(extra):
     """These options affect how Praxic identifies jobs or checks reuse."""
     for flag in extra:
         key = flag.partition("=")[0]
+        if flag.startswith("-M") or key.startswith("--cl"):
+            raise Error(f"Praxic cannot follow jobs on another cluster, so it does not support {flag}. "
+                        "Submit from a machine of that cluster")
         if (flag.startswith(("-c", "-G", "-N", "-t")) or
                 key in ("--cpus-per-task", "--gpus", "--gpus-per-node", "--nodes", "--time")):
             raise Error(f"Use cores, gpus, nodes and minutes directly instead of {flag}")
@@ -124,6 +151,9 @@ class Slurm(machines.Machine):
         return super().memory(size, extra)
 
     def command(self, name, script, size, *, partition=None, account=None, qos=None, constraint=None, extra=()):
+        if found := next((name for name in _CLUSTERS if os.environ.get(name) and os.environ[name] != cluster()), None):
+            raise Error(f"{found} sends jobs to the cluster {os.environ[found]}, where Praxic cannot follow them. "
+                        "Unset it, or submit from a machine of that cluster")
         options = [
             f"--output={script.parent}/logs/slurm-%j",
             f"--nodes={size['nodes']}",
@@ -156,7 +186,8 @@ class Slurm(machines.Machine):
             raise
         if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
             raise machines.UnconfirmedReply("Unexpected reply from sbatch", reply, "sbatch")
-        return reply.strip().partition(";")[0]
+        job, _, self.receipt_cluster = reply.strip().partition(";")
+        return job
 
     def poll(self, requests, *, timeout):
         return Scheduler(requests, timeout=timeout)

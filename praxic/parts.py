@@ -5,16 +5,19 @@ all names and gets its own copy of every file. An import puts a prefix before th
 names and leaves the files where they are.
 """
 
+import errno
 import json
 import os
 import platform
 import secrets
 import shutil
+import sqlite3
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from . import choices, lean
+from . import choices, lean, machine
 from .graph import FINE, TEMPLATE, Aim, Links, check_name, split
 from .store import Error, digest, dumps, hash_file
 from .workflow import failures
@@ -120,17 +123,38 @@ def _closure(study, names, matches):
 # Contents ---------------------------------------------------------------------
 
 
+def _copy_one(target, locate, expected=None):
+    """Retry a missing or stale name and an incomplete read, also when a pool moves to history."""
+    for attempt in range(3):
+        path = None
+        try:
+            path = locate()
+            if path is None:
+                return None
+            found = target.put_file(path, expected)
+            if expected in (None, found) or attempt == 2:
+                return found
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ESTALE):
+                raise
+            if attempt == 2:
+                return None
+        if path is not None:
+            machine.look_again(path.parent)
+        time.sleep(0.02)
+
+
 def _copy(source, target, keys):
     """Copy stored bytes. Returns those that are gone, and those that are damaged."""
     gone, damaged = set(), set()
     for key in keys:
-        if target.has(key):
+        if target.has(key, sure=True):
             continue
-        try:
-            if target.put_file(source.path(key), key) != key:
-                damaged.add(key)
-        except FileNotFoundError:
+        found = _copy_one(target, lambda key=key: source.path(key), key)
+        if found is None:
             gone.add(key)
+        elif found != key:
+            damaged.add(key)
     return gone, damaged
 
 
@@ -149,10 +173,14 @@ def _sound(study, log):
 
 def _copy_logs(there, here, records):
     """Keep the logs that still exist. Returns {run ID: digest} and {operation: {file: digest}}."""
-    ran = {run["id"]: here.logs.put_file(path) for run in records.happened()
-           if _sound(there, path := there.log_of(run))}
-    failed = {name: {file: here.logs.put_file(path) for file in entry.get("logs", ())
-                     if _sound(there, path := failures.log(there.home, entry, file))}
+    def keep(locate, key):
+        found = _copy_one(here.logs, locate, key)
+        return found if key in (None, found) else None
+
+    ran = {run["id"]: key for run in records.happened()
+           if (key := keep(lambda run=run: there.log_of(run), run["facts"].get("log_copy")))}
+    failed = {name: {file: key for file in entry.get("logs", ())
+                     if (key := keep(lambda e=entry, f=file: failures.log(there.home, e, f), entry.get("copies", {}).get(file)))}
               for name, entry in records.failures.items()}
     return ran, failed
 
@@ -730,7 +758,6 @@ def bring(study, folder, prefix):
         raise Error("This study was opened read-only")
     if study.records.db.in_transaction:
         raise Error("Import outside study.edit(). Otherwise half an import could stay after an error")
-    study.batches.check_host()
     source = Path(folder) if Path(folder).is_absolute() else study.root / folder
 
     def renamed(name):
@@ -757,17 +784,39 @@ def bring(study, folder, prefix):
         # Copies stay out of sight until nothing can refuse the import any more.
         with study.blobs.staging(), study.logs.staging():
             records = _records(other)
-            lacking, damaged = _copy(other.blobs, study.blobs, _contents(records))
-            if damaged:
-                raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there. Nothing was imported")
+            keys, removals = _contents(records), study.records.removals
+
+            def copies():
+                missing, damaged = _copy(other.blobs, study.blobs, keys)
+                if damaged:
+                    raise Error(f"A stored copy in {other.root} is damaged. Run praxic verify there. Nothing was imported")
+                return missing
+
+            lacking = copies()
             logs = _copy_logs(other, study, records)
-            with study.edit():
+            taken = note.get("taken") or time.strftime(_TIME, time.gmtime())
+
+            def bring_records():
                 copy = _Copy(study, other, records, logs, renamed=renamed, placed=placed, project=project,
-                             prefix=prefix, partial=partial, taken=note.get("taken") or time.strftime(_TIME, time.gmtime()))
+                             prefix=prefix, partial=partial, taken=taken)
                 copy.write()
                 report = copy.report()
-                study.blobs.publish()
-                study.logs.publish()
+                if not study.records.in_changes:
+                    return copy, report
+                study.blobs.publish(before=study.batches.still_ours)
+                study.logs.publish(before=study.batches.still_ours)
+                return copy, report
+
+            if not study.records.in_changes:
+                # A rejected import leaves a single-file study in its original format.
+                with suppress(sqlite3.OperationalError), study.edit(pretend=True):
+                    bring_records()
+            with study._batch_lock():
+                # We skipped copies already here. A clean or drop before we got
+                # the claim may have taken them away, so check those names again.
+                if removals != study.records.removals:
+                    lacking = copies()
+                copy, report = study.records.repeat(bring_records, study.edit)
     gone = report.pop("gone")
     names = [n for n in copy.source if study._find(n)]
     return study._mention({

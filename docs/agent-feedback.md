@@ -2,6 +2,21 @@
 
 ## Integration checks, 31 December 2026
 
+A real login node timed out checking an adapter's options. The implementation
+agent tried a check that takes more than two seconds. Planning now allows
+30 seconds and a timeout tells the caller whether a job could have started.
+The implementation agent reproduced two more races. A collector reused an
+older queue answer after another machine had seen a conflicting name for
+the same job. It now asks again. An import skipped a copy already here,
+then a concurrent cleanup deleted it. It now checks again under the claim.
+In the shared study simulation, one machine submitted a waiting decision
+through an installed adapter, a second followed it and all imported the result.
+
+The implementation agent reproduced a cancellation failure with seed 104
+under load. The test scheduler tried to stop a worker after it had already
+read the marker and left. The stand-in now accepts that exit. All 15 runs
+under the same load passed.
+
 The implementation agent ran a waiting worker on a test adapter while a
 Slurm stand-in held its input. Both machines issued ticket 1. The worker
 waited for the right pool. An extracted study described the wait, and a
@@ -76,6 +91,27 @@ checks ticket ownership, marks the stop before a bounded query and imports
 independent results. A false end before startup prevents the delayed script
 from running. A silent worker that already started still requires an accurate
 terminal report. All tests used stand-ins.
+## Shared study, 31 December 2026
+
+A reviewer on two BeeGFS nodes saw an open copy refuse a move between folders.
+In a separate probe, less than a millisecond after Praxic refused change 572,
+the same machine read all 444 bytes with the expected id. The probe could not tell
+which system call failed. The implementation agent reproduced both kinds of failure
+with test doubles and checked recovery after interruptions. The reviewer then ran
+`4dcc353` on two real BeeGFS nodes. All 16 checks passed twice. Two other runs stopped
+when the test itself could not read a new link. Each machine now reports how often
+it retried a read and how long it waited. All five runs on `8237733` passed, three
+between compute nodes and two between a login node and a compute node. The test
+retried one read in all, after 0.02 seconds.
+
+A further review found that interrupting Python's context manager cleanup could leave
+all later reads stale. Interrupting every line of a value change reproduced this at
+12 of 722 points. After the fix the same sweep found none on Python 3.11 and 3.14.
+Keeping the exception alive at a Python prompt exposed a second problem. Releasing it
+during the next edit could roll back that edit's transaction. Praxic now finishes cleanup
+before returning control to the prompt, even if the traceback stays alive.
+The review also found that Linux could refuse to restore another user's read-only
+copy by hard link. A test now simulates that refusal and interrupts the fallback copy.
 
 ## Graph access, 29 December 2026
 

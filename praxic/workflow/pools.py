@@ -1,14 +1,13 @@
 """One decision per published worker slot, for readers, controllers and peers."""
 
 import os
-import platform
 import secrets
 from collections import defaultdict
-from contextlib import nullcontext
 from typing import NamedTuple
 
+from .. import machine
 from ..store import Error
-from . import engine, machines, submission
+from . import engine, machines, slurm, submission
 from .state import Record
 
 
@@ -80,9 +79,10 @@ class Pool:
         self.ids = list(record.jobs or ())
         self.known = record.jobs is not None
         self.request = record.request or {}
+        self.cluster = record.cluster
         self.saved = record.outcomes
         self.disputes = self.saved.get("disputes", {})
-        self.submitting = submitting(record)
+        self.submitting = submitting(record, batch)
         self.pending = None
         if self.request and "refused" not in self.request and self.request["slot"] == len(self.ids):
             self.pending = machines.job_name(batch, len(self.ids))
@@ -98,7 +98,7 @@ class Pool:
                     self.problem = "invalid worker slot"
                     slot = 0  # still check for a live local process before recovery
                 self.workers[slot].append(info)
-                if info.get("host") != platform.node() and not info.get("left") and "beat" in info:
+                if not machine.here(info, batch) and not info.get("left") and "beat" in info:
                     self.heartbeats[slot].append(path)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.problem = f"cannot read workers ({exc})"
@@ -132,11 +132,12 @@ class Pool:
             if info.get("left") is True:
                 left = info.get("reason", "ended")
                 continue
-            if info.get("host") != platform.node():
+            if not machine.here(info, self.batch):
                 present = True
                 continue
             try:
-                alive = engine._running(info)
+                # A launcher that goes on after it said that this run ended is no worker any more.
+                alive = not self._ended(info) and engine._running(info)
                 if alive is False and "runner" in info:
                     runner = info["runner"]
                     if collecting and engine._running(runner):
@@ -155,6 +156,10 @@ class Pool:
         if present or i in self.conflicts:
             left, gone = None, False
         return dict(here=here, present=present, left=left, gone=gone)
+
+    def _ended(self, worker):
+        return (self.owner and all(worker.get(k) == self.owner.get(k) for k in ("host", "pid", "start_ticks"))
+                and (self.batch / "ended").exists())
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""
@@ -213,7 +218,7 @@ class Pool:
             return queued, "refused " + self.request["reason"], None
         return queued, "not submitted", None
 
-    def _terminal_issue(self, slot, job, terminal, recording):
+    def _terminal_issue(self, slot, job, terminal, recording, before):
         """Check a terminal report when the worker did not report its own exit."""
         if any(engine._fresh(path) for path in self.heartbeats[slot]):
             return f"recent worker heartbeat conflicts with {terminal}. After a kill, wait {engine.LEASE} seconds"
@@ -224,6 +229,7 @@ class Pool:
             if recording:
                 # Even add and cancel save outcomes that later readers rely on.
                 try:
+                    before()
                     if engine.prevent_start(self.batch, slot):
                         return None
                 except OSError as exc:
@@ -243,7 +249,7 @@ class Pool:
     def doubts(self):
         return list(self.exit_warnings.values())
 
-    def resolve(self, scheduler=None, *, recording=False, collecting=False):
+    def resolve(self, scheduler=None, *, recording=False, collecting=False, before=lambda: None):
         if scheduler and self.confirmed:
             scheduler.refuse_live(self.batch, self.requests)
         if scheduler and scheduler.error:
@@ -281,7 +287,7 @@ class Pool:
             else:
                 if (job and terminal and not (queued or self.problem or unknown or self.jobs.get(job)
                                               or processes["here"] or processes["left"] or processes["gone"])):
-                    unknown = self._terminal_issue(i, job, terminal, recording)
+                    unknown = self._terminal_issue(i, job, terminal, recording, before)
                 decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
                                    accounting=self.jobs.get(job), polled=scheduler is not None,
                                    unknown=self.problem or unknown, departed=i in self.departed)
@@ -330,32 +336,46 @@ class Pool:
 _SUBMISSIONS = set()  # of this process
 
 
-def submitter():
-    """Who requests jobs for a pool. ``done`` says that this submission is over."""
-    process = {**engine._identity(), "id": secrets.token_hex(8)}
+def submitter(place):
+    """Who calls sbatch for a pool. ``done`` says that this submission is over."""
+    process = {**engine._identity(place), "id": secrets.token_hex(8)}
     _SUBMISSIONS.add(process["id"])
     return process, lambda: _SUBMISSIONS.discard(process["id"])
 
 
-def submitting(record):
-    """Whether a process here still requests jobs. Once it stops, nobody else continues for it."""
+def submitting(record, place):
+    """Whether a process here still calls sbatch. Once it stops, nobody else continues for it."""
     process = record.submitter
-    if not process or process["host"] != platform.node():
+    if not process or not machine.here(process, place) or (place / "ended").exists():
         return False
     if process["pid"] == os.getpid() and engine._running(process):
         return process["id"] in _SUBMISSIONS  # we may have failed to take our name out of the database
     return engine._running(process) is not False
 
 
-def poll(pools, state, *, collecting=False, independent=False):
+def poll(pools, state, *, collecting=False, independent=False, asked=None):
     """Check all selected jobs before importing or moving any batch."""
-    scheduled = {p for p in pools if not p.owner and not p.submitting and (p.problem or p.needs_queue)}
+    for pool in pools:
+        if pool.cluster and pool.cluster != slurm.cluster():
+            pool.problem = pool.unchecked = f"its jobs are on the Slurm cluster {pool.cluster}"
+    scheduled = {p for p in pools if not p.owner and not p.submitting and not p.unchecked
+                 and (p.problem or p.needs_queue)}
     # A ticket can mean different jobs on different machines. Poll each installation once.
     queues = {}
     for group, selected in machines.grouped(scheduled):
         recover = {p.pending: (str(p.batch), p.confirmed) for p in group if p.pending and not p.elsewhere}
         check = group[0].batch if group[0].confirmed else None  # Confirmation always names one pool.
-        queue = machines.poll(group[0].machine, selected, recover=recover, check=check)
+        ref = group[0].machine
+        # A reply from before the claim cannot settle a dispute that someone
+        # else recorded in the meantime, even when the job IDs are unchanged.
+        disputes = tuple(sorted((p.batch.name, job, label) for p in group for job, label in p.disputes.items()))
+        key = ref["name"], ref.get("sha256"), tuple(sorted(selected.items())), tuple(sorted(recover.items())), check, disputes
+        if asked is not None and key in asked:
+            queue = asked.pop(key)
+        else:
+            queue = machines.poll(ref, selected, recover=recover, check=check)
+            if asked is not None and state.records.only_look:
+                asked[key] = queue
         queues.update(dict.fromkeys(group, queue))
     records = state.active()
     # A later query can contradict an earlier receipt. Save every dispute even if one pool fails.
@@ -365,21 +385,24 @@ def poll(pools, state, *, collecting=False, independent=False):
         pool.disputes = pool.saved.get("disputes", {})
     for pool in queues:
         if pool.disputes and pool.known and pool.batch.is_dir():
-            submission.announce(pool.batch, pool.ids, pool.request, pool.saved)
+            submission.announce(pool.batch, pool.ids, pool.request, pool.saved, pool.cluster,
+                                before=state.records.check_fence)
     for pool in pools:
-        # Saving a recovered ticket races the submitter of another pool. Check
-        # and record ownership in one transaction, after all adapter calls.
-        with state.edit() if pool.pending else nullcontext():
-            if pool.pending:
-                records = state.active()
-            if pool.machine:
-                pool.other_tickets = submission.other_tickets(records, pool.machine, pool.batch.name)
-            queue = queues.get(pool)
-            pool.resolve(queue, recording=True, collecting=collecting)
-            if pool.changes:
-                state.update(pool.batch.name, **pool.changes)
-                records[pool.batch.name] = records[pool.batch.name]._replace(**pool.changes)
+        if pool.machine:
+            pool.other_tickets = submission.other_tickets(records, pool.machine, pool.batch.name)
+        pool.resolve(queues.get(pool), recording=True, collecting=collecting, before=state.records.check_fence)
+        if pool.changes:
+            # Resolving a slot can close its start marker. Only repeat the record change,
+            # checking ownership against every submission that won the race to save first.
+            def check(pool=pool):
+                if jobs := pool.changes.get("jobs"):
+                    if jobs[-1] in submission.other_tickets(state.active(), pool.machine, pool.batch.name):
+                        raise Error(f"Duplicate job ID {jobs[-1]} on {pool.machine['name']}")
+
+            state.update(pool.batch.name, check=check, **pool.changes)
+            records[pool.batch.name] = records[pool.batch.name]._replace(**pool.changes)
         if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
-            submission.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
+            submission.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved),
+                                pool.cluster, before=state.records.check_fence)
         if pool.problem and not (pool.confirmed or independent):
             raise Error(pool.unknown or pool.problem)

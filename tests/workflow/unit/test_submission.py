@@ -27,7 +27,7 @@ class Preview(SlurmCase):
             preview = reader.submit("one.o", dry_run=True, **options)
         with mock.patch("praxic.store.time.time", return_value=10**10):
             self.assertEqual(s.submit("one.o", dry_run=True, **options), preview)
-        self.assertEqual(s.digests.db.total_changes, 0)
+        self.assertFalse((s.home / "digests.json").exists())
         cli = self.start("submit", "one.o", "--dry-run", "--jobs", "2", "--minutes", "5",
                          "--partition", "gpu", "--account", "project", "--constraint", "gpu|fast",
                          "--qos", "short", "--extra=--exclusive")

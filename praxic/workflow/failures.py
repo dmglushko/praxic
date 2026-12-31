@@ -6,6 +6,7 @@ worker or scheduler. The graph decides if the declaration and inputs still match
 """
 
 from ..graph import exact
+from ..store import Error
 from . import engine
 
 
@@ -64,9 +65,19 @@ def describe(home, failure, *, command=False):
             **({"log_unavailable": True} if len(logs) < len(failure["logs"]) else {})}
 
 
-def place(batch):
-    """Where a batch with this name keeps its files, as a failure records it."""
-    pool = batch.partition(".")[0]
+def place(home, batch):
+    """Follow the accepted slot, including its private attempt folder."""
+    pool, _, number = batch.partition(".")
+    if number:
+        for root in ("history", "batches"):
+            folder = home / root / pool
+            try:
+                slot = engine.read_slot(folder, int(number))
+            except (OSError, ValueError, Error):
+                continue
+            if slot:
+                return {"pool": pool, "directory": str(engine.addition(
+                    folder, int(number), slot.get("attempt")).relative_to(folder))}
     return {"pool": pool, "directory": "." if batch == pool else f"additions/{batch}"}
 
 

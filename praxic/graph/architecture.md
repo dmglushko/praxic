@@ -6,17 +6,18 @@ Praxic work together is on the [project page](../../docs/architecture.md).
 
 | File | Role |
 | --- | --- |
-| `records.py` | The three kinds of records, in memory and in SQLite |
+| `records.py` | The three kinds of records, in memory |
+| `changes.py` | The files that hold them, and which of several machines may add the next |
 | `graph.py` | Declaring, tracing, and whether results are up to date |
 | `links.py` | Which output depends on which input, worked out from rules |
 | `select.py` | The language for choosing data. It parses conditions and knows nothing of the graph |
 
 ## Three kinds of records
 
-A study consists of **data**, **operations** and **rules**. `study.db` has one table for
-each. `digests.db` next to it is only a cache for the digests of files. The table `imported`
-is no part of the graph. It keeps what imports brought, for
-[the next import](../../docs/architecture.md#copying-between-studies).
+A study consists of **data**, **operations** and **rules**. Every process has them in
+a SQLite database of its own in memory, with one table for each. On disk they are
+[a list of changes](#changes-from-several-machines). `digests.json` next to it is only
+a cache for the digests of files.
 
 - **Data** is a name with contents.
 - **An operation** has something it does, inputs and outputs. It is *declared* or it has
@@ -95,11 +96,11 @@ template or one operation:
 | `marked` | 1 if `use` wrote it for an input marked with `irrelevant` |
 
 Declared records, rules and the operations that results came from are held in memory
-and written through to SQLite in the same transaction. Four rules keep memory right:
+and written to the tables in the same transaction. Four rules keep memory right:
 
 - All of it is loaded in one transaction, or loaded again.
-- What decides about a change is read inside `edit`, which locks the database and
-  first takes in what other processes wrote.
+- What decides about a change is read inside `edit`, which first takes in what other
+  processes wrote. If another machine is faster, nothing of the block counts.
 - What a public method returns is a copy.
 - A public method sees one state of the graph from beginning to end. After a long wait,
   such as running commands, it has to ask for a newer one with `refresh(now=True)`.
@@ -171,6 +172,90 @@ compares it, and never writes to it.
 
 A decision may not declare anything that it rests on itself. It would change its own
 reason, be asked again and possibly never settle.
+## Changes from several machines
+
+`.praxic/changes` has one file per change, in folders of 1000: change 1234 is `changes/1000/1234`. `changes/0/0`
+is the SQLite database that the study started with, and the others hold the SQL statements of one `edit` block each.
+Each begins with its id, which is a checksum of the rest, and names the id of the change before. A file is
+complete before it gets its name, and is **never changed, replaced or deleted** afterwards.
+Nobody opens a SQLite file that another process writes, so SQLite's locks and
+journals do not matter.
+
+Creating a folder opens no race: making it twice is harmless, nobody ever removes one, and which change counts
+is still decided by the link. Whoever links a file also asks the disk to confirm both folders.
+
+`.praxic/copies` has a full copy now and then, such as `64-ID-CHECKSUM.db`, where the ID is that of change 64.
+It spares readers the changes before it. The newest two are kept, and none is needed. The checksum covers the
+number, the ID and the bytes, so a damaged copy, or one of another state or study, is ignored.
+
+Whoever makes a change writes it to a temporary file and links that to the next
+number. **We rely on one thing: of several machines that link the same name, one
+succeeds.** The others worked on an older state, so they start again or raise `Conflict`.
+What follows from this:
+
+- **Two machines start at once.** One gets the number.
+- **A machine is lost** before the link: nothing happened. After it: the change is complete.
+- **A machine sleeps in the middle of a change and wakes later.** Its number is taken, whatever it
+  remembers about the directory, because the server answers the link. This is why no number may become free again.
+- **A block fails on an older state.** The reason may no longer hold, so this counts as a conflict too.
+- **A machine sees new files late.** It reads an older whole state. Its next change
+  gets a number that is taken.
+- **Clocks disagree.** They decide nothing. Each machine only measures its own waits.
+- **The reply to a link is lost,** or it is an error although the link was made. The change has a random id,
+  so its writer reads the file and finds out whether it is its own.
+- **The filesystem breaks its promise.** Each change names the one before it, so the next one
+  does not fit. Everybody stops with an error. We notice this, but one change is lost.
+- **Someone replaces the study while it is open.** Every look checks the id of the last change we know.
+  A different id stops the reader. A failed stat or a read error can clear up, so
+  the reader asks again for up to five seconds. If it still cannot check the file, the error
+  names the change. A miss just beyond the last known change can still mean we are up to date.
+- **Files are missing in a copy of the study.** Whoever opens a study lists all numbers. If one is missing after
+  the full copy that we start from, nothing can be read. If it is before that, everything can be read, but
+  no change is accepted. If we have a sound full copy of a change that is not there, the last changes are missing.
+- **A file looks damaged.** An empty or short read can give a wrong checksum or even a wrong id.
+  Read the file up to three times before reporting damage. A complete change with a valid
+  checksum and another id is refused immediately. `verify` reads all changes.
+
+Saved, confirmed by the disk, and tidied up are three things. After the link the change
+is saved, and no later problem may say otherwise. If the disk does not confirm the
+directory, the error says that the change was saved but may not survive a power
+failure. If one attempt to link had an unclear outcome, no later error can prove that nothing was saved, so then the
+error says that we cannot tell. Problems with full copies and temporary files are ignored.
+
+Processes of one machine also take turns, through an abstract socket name in the memory of their
+kernel. A long block leaves a note, `changes/.next`, that asks others to wait up to 10 seconds. Without it, a change
+that takes a second might never get through while others are busy. Both
+only save repeated work, so if one is not possible, everything goes on without it.
+
+A method with `@change` can run again after a conflict. So it may only change records and
+files that are harmless to write twice. If a person vouches for something, take what they could see
+before the method, and refuse inside it if that changed, as `judge` does. Statements must do the same on every machine:
+no random values, times or paths computed by SQL. `execute` refuses those that could differ, and `RETURNING`. Moving and deleting files needs
+[the claim](../../docs/architecture.md#the-workflow-manager).
+
+SQLite itself tells us which statements write: the private database is read-only, except while
+`execute` records a statement. So a write that others would not get cannot happen unnoticed.
+
+A study in format 9 to 15 is read from `study.db` without touching it, also if a
+write was interrupted. The first change saves it as `study-format-N.db` and as `changes/0/0`,
+and leaves a `study.db` that older versions refuse. All of that happens before the `edit` block starts, so the block sees
+what others have changed since. A call that is refused or changes nothing leaves the study as it was. If an older version still
+wrote to `study.db` after `changes/0/0` was there, that state is kept under another name and an error says so.
+
+### To add a table or a column
+
+1. Add the statements that lead from the last format to the next one to `STEPS` in `records.py`, such as
+   `17: "CREATE TABLE notes (...) STRICT"`. New studies and the first change to an older one make them. A comment
+   goes on its own line before a statement, never behind the last word of `ALTER TABLE`.
+2. Until that first change the table is missing, also in a study that you can only read. Ask `records.has("notes")` first.
+3. Write with `db.execute` inside `edit`. Everybody then reads the records again. That is always right.
+   `_KNOWN` and `_QUIET` in `records.py` are exceptions for speed. Add a table there only if `Records` keeps its
+   own memory right, or if no view of the graph depends on the table.
+4. If the graph needs the rows in memory, load them in `_load`.
+
+Every change names its format, and everybody checks it before applying the change. So a
+client that was open before the step stops with an error instead of writing into a
+study that it no longer understands.
 
 ## Runs and states
 

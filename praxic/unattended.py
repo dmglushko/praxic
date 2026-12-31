@@ -13,6 +13,7 @@ import time
 from .store import Error, dumps
 from .twins import Known
 from .workflow import engine, failures, machines, submission
+from .workflow.batches import Outdated
 
 TRIES = 3  # allocations that may end while a command runs before we give up on it
 PATIENCE = 600  # seconds in which the queue, a lock or a job may stay out of reach
@@ -56,6 +57,8 @@ class Follower:
                 try:
                     self._launch()
                     since = None
+                except Outdated:
+                    continue  # Another machine changed the plan before we reserved it.
                 except _Fatal as exc:
                     raise exc.__cause__ from None
                 except (Error, OSError, sqlite3.OperationalError) as exc:
@@ -169,6 +172,7 @@ class Follower:
             self._collected(pool, report)
             if not report["running"]:
                 del self.watched[pool]
+        study.batches.finish_moves()
         if self.stopped:
             return None
         held = {op: pool for pool, record in study.batches.state.active().items() for op in record.reserved}
@@ -250,7 +254,7 @@ class Follower:
             root, parts, capacity = study.batches.open_pool(pool)
             engine.check_fit(commands.tasks, capacity)
             study.batches.require_startable(pool, commands)
-            return study._extend(root, parts, commands, {})
+            return study._extend(root, parts, plan, commands, {})
         except Error:
             return None  # It closed, is ending or is too small.
 

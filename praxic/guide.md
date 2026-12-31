@@ -64,6 +64,10 @@ with praxic.open_study(".", create=True) as study:
     print(study.plan("solution-4"))
 ```
 
+If another machine changes the study before such a block ends, the block raises
+`praxic.Conflict` and saves nothing. Run it again on the new state. Single calls
+and commands do that by themselves.
+
 ### How inputs and outputs are passed
 
 Outputs (`{name}`) are always files. Every input in a command must say whether
@@ -329,7 +333,8 @@ Use explicit data names to drop bytes or withdraw or restore data.
   hold. In JSON, `lacks` has one line for each kind of gap: missing sources, deleted
   or damaged bytes, lost logs, installed programs, proofs that cannot be checked again here. It is empty
   only if no gap is known. The other fields name the results concerned. `data_complete` and exit 0
-  only mean that all declared files and stored bytes are there and undamaged.
+  mean that declared files, stored bytes and the numbered changes are present and undamaged.
+  Restore missing or damaged changes from a backup. Never delete them to try to repair the study.
   `praxic check [NAMES...]` counts data names. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
@@ -596,7 +601,11 @@ scheduler, implement `command`, `poll` and `cancel` on
 from stdout. You can also prepare a JSON object and implement `submit` for
 a service API. See the [workstation example and trial](../examples/machines/README.md)
 for available options, environment and checks. Each external call starts a
-new process with a timeout. Multiple nodes still need Slurm steps. All
+new process. Including startup, it has 30 seconds, except for five seconds
+to poll or cancel and 65 seconds to submit. If planning times out, check the
+adapter with `--dry-run`. If submission times out, check the machine and
+collect the pool before retrying. It may already have a job.
+Multiple nodes still need Slurm steps. All
 workers must see the same paths. If you set `PRAXIC_MACHINES`, Praxic puts
 that directory in the worker script, including for Slurm jobs submitted with
 `--extra=--export=NONE`. A waiting worker may need another machine's adapter
@@ -685,10 +694,9 @@ and resubmit unfinished targets.
   Poll until the batch ends. Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
-- Compute nodes need the same shared path. **Change a study from one host at
-  a time.** Locks may be local. Manage a `run` on the host that started it,
-  even inside an allocation. Elsewhere use `status` or
-  `praxic.open_study(".", read_only=True)`. Remote progress can lag.
+- Compute nodes need the same shared path. Agents on several login or compute
+  nodes can [change one study together](#several-machines). Manage a `run` on the host
+  that started it, even inside an allocation. Remote progress can lag.
 - `running: true` includes workers whose end is unknown. Check `warnings`
   and Slurm `workers[].lifetime`. Each job needs a terminal scheduler state
   or a single-use worker exit. A live process or active scheduler state
@@ -845,7 +853,7 @@ If a rule can decide instead of you, [use `follow`](#keep-it-going-without-you).
 ### Keep a pool or collector running after an agent exits
 
 A session can take `tmux` and `nohup` with it. Where user services are
-available, save this as `collect.py` on the same host. Adjust the names.
+available, save this as `collect.py`. Adjust the names.
 
 ```python
 import sys, time, praxic
@@ -919,7 +927,9 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Storage
 
-`.praxic/` stores `study.db` and content-addressed `blobs/`.
+`.praxic/` stores the records in `changes/` and content-addressed `blobs/`.
+`changes/` keeps a small file for every change. `copies/` only saves time and can be deleted, for example
+when your disk quota is full and `clean` is refused.
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
   `praxic clean` removes unreferenced earlier runs. Finish collecting all
   batches before `drop` or `clean`.
@@ -934,6 +944,50 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
   JSON `files` and `digests` map data names to filenames and expected
   SHA-256 hashes of the exported bytes. `--check`
   (`check=True`) verifies without writing. Matching files can still be stale.
+
+## Several machines
+
+Agents on different machines can change a study at the same time if they reach it
+over a shared filesystem with hard links, such as NFS or Lustre.
+
+- A change that another machine overtook is made again on the new state, or refused
+  as a whole. Only `with study.edit():` blocks need your help: catch
+  `praxic.Conflict` and run the block again.
+- `run`, `submit` and `add` check the source files again before reserving work. If the plan
+  keeps changing, they stop after ten attempts. Wait for the edits to finish or ask for fewer
+  results at once.
+- If Praxic cannot see a change it read before, it waits up to five seconds. Check that the
+  named file is visible and try again. A different id means you should reopen the study
+  and check your last changes.
+- `judge` and `confirm` are refused if someone changed the claim or its evidence during the call. Look at it
+  again, and call again if you still agree.
+- One process at a time changes pools and stored copies (`run`, `submit`, `add`,
+  `collect`, `cancel`, `follow`, `import`, `drop` and `clean`). Others get `Busy` with its host and PID
+  after a short wait. Try again. Commands of a `run` do not hold this up, and
+  neither does a `run` or `collect` that finds nothing new.
+- If that process or its machine is gone, `Busy` stays. Verify that it stopped, for
+  example with `ssh HOST ps -p PID` or because the machine is down. Then use the
+  command from the message, `praxic take-over CLAIM`. If the process still runs, its
+  next change is refused. Do not rely on that: it may be just moving a pool to the archive.
+  A process that died on your own machine needs no confirmation.
+- A local `run` elsewhere holds only its own operations. Use other targets, or wait.
+- Two followers can work towards the same targets. They take turns collecting and reserving
+  work. Neither holds the claim while sleeping or waiting for the machine to accept a job.
+- Manage Slurm pools from a machine of the cluster that has the jobs. After interrupting
+  a submission, use `collect POOL` to check which jobs were accepted. If the reply names
+  two clusters, check and stop the jobs on both before using `collect POOL --confirm-ended`.
+- Your machine can see changes from another one late, on NFS up to about a minute. You then
+  read an older whole state. A change based on it is refused, not mixed in.
+
+If several users share a study, all of them need to write in its folder and in everything below, for
+example with a common group, `chmod g+s` on the folder and `umask 002`.
+
+Never delete or replace files in `.praxic/changes`, also not old ones, and keep all of them when you copy
+or move a study. Copy while nobody changes it. Try a new cluster first with
+`python3 -B -m tests.two_nodes` from a checkout of Praxic: once between two compute nodes, and once between a
+login node and a compute node. It needs an empty folder, submits nothing, and explains itself with `--help`.
+Each node reports how often the test retried its own reads and how long that took. The count excludes
+time waiting for another machine to send a message and retries inside Praxic.
 
 ## Hand over and combine
 
@@ -986,10 +1040,10 @@ In Python: `study.extract("/tmp/review", ["safe"])`.
 
 **Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
-ones. Keep both versions installed separately. Reading a study in formats 9 to 14 leaves
-it unchanged. The first write upgrades it to format 15. Older workers cannot run
-the new batches (format 12). Use the original checkout for studies from the
-separate machine adapter and decision prototypes.
+ones. Keep both versions installed separately. Reading a study in formats 9 to 15 leaves
+it unchanged. The first write upgrades it to format 16. Older workers cannot run
+the new batches (format 13). Use the original checkout for studies from the
+separate machine adapter, decision and shared study prototypes.
 
 1. On the original host, use the submitting version. Save `--json status`
    and job receipts. Close open pools and wait. Verify each ID on its machine

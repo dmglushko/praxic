@@ -9,6 +9,12 @@ from pathlib import Path
 
 from ..store import Error, digest
 
+POLL_TIMEOUT = 5  # also used by workers, well within one heartbeat interval
+
+
+class AdapterTimeout(Error):
+    """No reply from the process that runs an installed adapter."""
+
 
 class Rejected(Error):
     """Raise only if the service definitively refused the request without accepting it."""
@@ -197,11 +203,7 @@ def load(name, expected=None):
         if expected is not None:
             return Client(path, expected), expected
         ref = {"name": name, "sha256": digest(path.read_bytes())}
-        client = Client(path, ref)
-        client.slurm_steps, client.slurm_dependencies = client.call("capabilities")
-        if type(client.slurm_steps) is not bool or type(client.slurm_dependencies) is not bool:
-            raise Error("slurm_steps and slurm_dependencies must be booleans")
-        return client, ref
+        return Client(path, ref), ref
     except Exception as exc:
         raise Error(f"Cannot load machine {name} from {path}: {exc}") from None
 

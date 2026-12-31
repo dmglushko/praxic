@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from unittest.mock import patch
@@ -247,6 +248,26 @@ class Adapters(SlurmCase):
         self.listing.unlink()
         with self.assertRaisesRegex(Error, "Cannot check bad jobs: No listing"):
             self.study.collect(pool)
+
+    def test_slow_option_checks_can_finish_and_a_timeout_never_reports_an_invalid_option(self):
+        slow = self.installed / "slow.py"
+        slow.write_text(DELAYED + """
+    def check_options(self, options):
+        import time
+        with (home / "checked").open("a") as out:
+            out.write("checked")
+        time.sleep(2.2)  # Simulate loading the site configuration on a busy shared filesystem.
+        super().check_options(options)
+""")
+        report = self.study.submit("o0", machine="slow", workers=[{}, {}], dry_run=True)
+        self.assertEqual(len(report["requests"]), 2)
+        self.assertEqual((self.installed / "checked").read_text(), "checked")
+        with patch.object(adapter_process, "_TIMEOUT", 0.1), self.assertRaises(Error) as caught:
+            self.study.submit("o0", machine="slow")
+        self.assertNotIn("Invalid machine option", str(caught.exception))
+        self.assertRegex(str(caught.exception), "slow check_options timed out.*did not answer.*No jobs.*--dry-run")
+        self.assertFalse((self.installed / "calls").exists())
+        self.assertFalse(self.study.batches.active())
 
     def test_a_process_exiting_during_timeout_cleanup_preserves_the_error(self):
         client = adapter_process.Client(self.installed / "delayed.py", {"name": "delayed"})
@@ -750,13 +771,14 @@ class Adapter(Slurm):
         s = self.study
         s.run("o0")
         pool = s.submit("o1", machine="delayed")["pool"]
-        db = s.records.db
         downgrade(s, 11)
         with self.assertRaisesRegex(Error, "version that submitted"):
             s.value("unused", 1)
         self.assertEqual(s.records.version, 11)
         self.assertEqual(s.read("o0"), b"result-0\n")
-        db.execute("DELETE FROM pool WHERE name = ?", (pool,))
+        with sqlite3.connect(s.home / "study.db") as db:
+            db.execute("DELETE FROM pool WHERE name = ?", (pool,))
+        db.close()
         s.value("unused", 1)
         self.assertEqual(s.records.version, VERSION)
         self.assertEqual(s.read("o0"), b"result-0\n")

@@ -82,6 +82,9 @@ pool polled before reporting an error in any one of them. Otherwise the next
 `cancel` could stop a job whose other name we already saw. Keep those outcomes
 in `jobs.json` when setting a pool aside so a restored pool remembers them too.
 Keep the other name by job ID, including on machines with nonnumeric tickets.
+When a collector looks before taking the claim, reuse that answer only if
+the disputes are still the same. Otherwise the earlier reply could undo a
+conflict that another machine saw later.
 Reject duplicate receipts among active pools on the same machine. A Slurm number
 that never had another name can still be cancelled while nothing answers.
 
@@ -485,6 +488,11 @@ them about the jobs of their pool.
 - Each request is saved before its `sbatch` call. After a crash, a slot without a request
   was certainly never submitted, and needs no confirmation.
 - A local run names its owner in the manifest and in the database. The separate launcher file is gone.
+- **An interrupted submission can leave the last reply only in `jobs.json`** (31 December 2026).
+  Keep the longer matching list of job IDs and every cluster named before clearing the submitter,
+  polling or cancelling. Trusting only the database let a later cancel forget a job on a second
+  cluster. An `ended` file also tells other processes that this launcher has stopped submitting,
+  even if Python is still running. Revisit this if workers ever read the records themselves.
 
 We rejected copying the manifests and results into the database, because the workers
 need them as files anyway and a second copy could disagree. We also rejected reading pools of

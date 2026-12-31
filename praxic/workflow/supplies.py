@@ -10,14 +10,14 @@ A wait is for one data item. Each question about it has one answer here, for wor
 
 import json
 import os
-import platform
 import re
 import stat
 import time
 from pathlib import Path
 
+from .. import machine
 from ..store import Error
-from . import engine, machines, pools, submission
+from . import engine, machines, pools, slurm, submission
 
 _UNREADABLE = (Error, OSError, ValueError, KeyError, TypeError, AttributeError)
 _NEVER = float("-inf")
@@ -186,7 +186,13 @@ class Source:
     def visible(self):
         for place in ("batches", "history"):
             root = self.home / place / self.pool
-            folder = root if self.batch == self.pool else root / "additions" / self.batch
+            folder = root
+            if self.batch != self.pool:
+                number = int(self.batch.rpartition(".")[2])
+                slot = engine.read_slot(root, number)
+                if not slot:
+                    continue
+                folder = engine.addition(root, number, slot.get("attempt"))
             # A client may end a wait on a missing archive. An unreadable one can still return.
             try:
                 mode = (folder / "manifest.json").stat().st_mode
@@ -305,6 +311,8 @@ class Crew:
     def _resolve(self, root, now):
         view = pools.Pool(root, self.manifest, self.departed, submission.announced(root))
         self.machine = view.machine
+        if view.cluster and view.cluster != slurm.cluster():
+            self.machine = self.queue = None
         if view.requests != self.requests:
             self.requests, self.next_query, self.queue = view.requests, _NEVER, None
         # A cached poll must never override a dispute saved by a client.
@@ -316,13 +324,13 @@ class Crew:
             self.sizes = [size for i, size in enumerate(view.sizes) if i not in ended and i not in self.departed]
         # Files cannot tell whether a job waits, runs or is gone unless its worker gives a sign of life.
         self.quiet = bool(self.machine and any(self.requests.values())) and (self.cancelled or any(
-            not self._heard(view.workers[i], now) for i in range(len(view.slots)) if i not in ended and i != self.slot))
+            not self._heard(view.workers[i], now, root) for i in range(len(view.slots)) if i not in ended and i != self.slot))
 
-    def _heard(self, workers, now):
+    def _heard(self, workers, now, root):
         for info in workers:
             if info.get("left"):
                 continue
-            if info.get("host") == platform.node():
+            if machine.here(info, root):
                 if engine._running(info) or "runner" in info and engine._running(info["runner"]):
                     return True
             else:
@@ -362,7 +370,7 @@ class Suppliers:
         if not self.ask:
             return
         for group, requests in machines.grouped(quiet):
-            queue = self.ask(group[0].machine, requests, timeout=5)
+            queue = self.ask(group[0].machine, requests, timeout=machines.POLL_TIMEOUT)
             for crew in group:
                 try:
                     crew.hear(roots[crew.pool], queue, now)

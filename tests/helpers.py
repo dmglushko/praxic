@@ -1,4 +1,6 @@
 import json
+import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,11 +85,13 @@ def stranded(study, *targets, host=None, jobs=None, fresh=False, **options):
     """
     identity = engine._identity()
     identity["start_ticks"] -= 1
+    study.records.require_current()
     plan = study._plan(*targets, fresh=fresh)
     with mock.patch.object(engine, "_identity", return_value={**identity, "host": host or identity["host"]}):
         if jobs is None:
             return study._batch(plan, **options)
-        batch = study._new_pool(plan, study._tasks(plan), None, capacities=[CAPACITY] * len(jobs), **options)
+        with study.batches.starting():
+            batch = study._new_pool(plan, study._tasks(plan), None, capacities=[CAPACITY] * len(jobs), **options)
     study.batches.state.update(batch.name, jobs=[j for j in jobs if j])
     return batch
 
@@ -101,16 +105,30 @@ def own(study, batch, owner=None):
 
 
 def downgrade(study, version):
-    """As an earlier Praxic left it."""
+    """As an earlier Praxic left it, in one database file."""
+    study.records.refresh()
+    home = study.home
+    path = home / "study.db"
+    path.write_bytes(study.records.db.serialize())
+    old = sqlite3.connect(path)
+    old.execute("DROP TABLE claim")
+    old.execute("DROP TABLE study")
+    old.execute("ALTER TABLE pool DROP COLUMN cluster")
+    old.execute("ALTER TABLE batch DROP COLUMN attempt")
     pools = ("failure", "reservation", "batch", "pool") if version < 11 else ()
     tags = ("tagged", "tag") if version < 12 else ()
     imports = ("imported",) if version < 13 else ()
     if version < 15:
         for table, column in (("data", "followed"), ("operation", "chosen"), ("pool", "follower")):
-            study.records.db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            old.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
     if 11 <= version < 14:
-        study.records.db.execute("ALTER TABLE pool DROP COLUMN machine")
+        old.execute("ALTER TABLE pool DROP COLUMN machine")
     for table in (*imports, *tags, *pools):
-        study.records.db.execute(f"DROP TABLE {table}")
-    study.records.db.execute(f"PRAGMA user_version = {version}")
-    study.records._seen = None  # Discard the cached tags from before the downgrade.
+        old.execute(f"DROP TABLE {table}")
+    old.execute(f"PRAGMA user_version = {version}")
+    old.commit()
+    old.close()
+    shutil.rmtree(home / "changes")
+    shutil.rmtree(home / "copies", ignore_errors=True)
+    study.records._open()
+    study.records._finished = False

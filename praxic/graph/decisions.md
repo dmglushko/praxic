@@ -140,13 +140,13 @@ researcher accepted it as the better solution.
   not matter" as an operation on the claim and the program. It worked, but Neon,
   asked as a judge, showed that this only hid the third type: in names that
   nobody may see, and in a sentence that had to be parsed.
-- **SQLite stays**, for transactions and locks. The declared graph is held in
+- **SQLite stays**, for transactions. The declared graph is held in
   memory, because following names there is simpler and faster than SQL.
   Neon advised against this copy, because it caused most bugs of the
   experiment. We kept it with strict rules (see the
   [architecture](architecture.md#the-graph)), because
   checking 20,000 operations takes about 1 second instead of 5.
-- **Digests of files are in a database of their own**, `digests.db`. It is only a
+- **Digests of files are in a file of their own**, `digests.json`. It is only a
   cache and can be deleted. In the study, looking at it would count as a change.
 
 Neon judged four versions, and advised to merge the last one after a few small
@@ -164,8 +164,10 @@ part is comparing what was declared with what happened, and it does not help the
 We rejected naming each operation by the hash of its inputs, as Nix does. Two
 measurements with equal inputs would become one.
 
-Look at this again if opening a large study gets slow. Studies of an earlier
-format cannot be opened. Run their script again.
+[R71](../../docs/decisions.md#r71-several-machines-change-a-study-through-numbered-files-2026-12-30)
+replaced the shared SQLite file.
+
+Look at this again if opening a large study gets slow. For formats before 9, run the study script again.
 
 ## R19. Skip redundant cycle checks on unchanged or leaf operations (2026-12-27)
 

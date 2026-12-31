@@ -370,12 +370,12 @@ class Collected(AccessCase, SlurmCase):
         engine.work(s.home / "batches" / pool)
         self.assertTrue(s.collect(pool)[pool]["running"])
         log, = s.show("o1")["last_failure"]["logs"]
-        self.assertIn(f"batches/{pool}/additions/{added}/logs", log)
+        self.assertRegex(log, f"batches/{pool}/additions/[0-9a-f]+/{added}/logs")
         self.assertTrue((self.root / log).is_file())
         self.script("squeue", "")
         self.finish(pool)
         log, = s.status()["check"]["failures"]["w1"]["logs"]
-        self.assertIn(f"history/{pool}/additions/{added}/logs", log)
+        self.assertRegex(log, f"history/{pool}/additions/[0-9a-f]+/{added}/logs")
         self.assertTrue((self.root / log).is_file())
         s.value("w1.n", 0)
         self.assertEqual(s.run("w1")["reused"], ["o1"])

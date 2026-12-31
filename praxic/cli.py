@@ -4,15 +4,15 @@ import argparse
 import json
 import os
 import signal
-import sqlite3
 import sys
 import traceback
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import __version__, sweep, text
+from .graph.changes import DamagedChange
 from .store import Error
-from .study import Text, open_study
+from .study import Text, damaged_report, open_study
 
 PAIRS = """NAME=DATA uses existing data. NAME:=JSON makes new data, e.g. 'device:="RTX 3050"'"""
 
@@ -292,6 +292,9 @@ def _parser():
         arg("--set-aside", action="store_true",
             help="the same for a pool that cannot be collected. Moves its files away and imports nothing"))
     add("cancel", lambda s, a: s.cancel(a.batch), "Stop submitted work", arg("batch"))
+    add("take-over", lambda s, a: s.take_over(a.claim),
+        "Let others change pools again after a process or its machine was lost. Only after verifying that it stopped",
+        arg("claim", help="the claim that Praxic named when it refused a change"))
     add("check", lambda s, a: s.check(*a.names, levels=a.levels, **_chosen(a)),
         "Say which results are up to date, and why not. Exits with 1 if any is not, also a hidden one",
         names, *choose, levels)
@@ -452,23 +455,21 @@ def _answer(args, opened, *, standalone):
     try:
         read_only = args.command in ("status", "plan", "check", "list", "show", "tags", "verify", "extract") or (
             args.command == "submit" and args.dry_run)
-        study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
-        batches, study.batches.defer = study.batches, True
-        if args.command == "init":
-            result = {"study": str(study.root)}
+        try:
+            study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
+        except DamagedChange as exc:
+            if args.command != "verify":
+                raise
+            result = damaged_report(exc)
         else:
-            result = args.call(study, args)
+            batches, study.batches.defer = study.batches, True
+            result = {"study": str(study.root)} if args.command == "init" else args.call(study, args)
         code = int(_unhappy(args, result))
     except Error as exc:
         with _output(standalone):
             print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json
                   else f"Error: {exc}", file=sys.stderr, flush=True)
         code = 2
-    except sqlite3.OperationalError as exc:
-        text_of = f"Cannot use the database of this study: {exc}"
-        with _output(standalone):
-            print(json.dumps({"error": text_of}) if args.json else f"Error: {text_of}", file=sys.stderr)
-        return 2
     except KeyboardInterrupt:
         return 130
     else:
@@ -491,7 +492,7 @@ def _answer(args, opened, *, standalone):
     if batches:
         try:
             batches.acknowledge()
-        except sqlite3.OperationalError as exc:
+        except (Error, OSError) as exc:
             print(f"Warning: these failures will be reported again ({exc})", file=sys.stderr)
     return code
 

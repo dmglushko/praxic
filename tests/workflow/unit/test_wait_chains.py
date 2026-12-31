@@ -169,7 +169,8 @@ class Chains(Base):
             self.work(b)
             self.settle(c)
 
-        self.meanwhile(Batches, "redirect", deliver, after=True)
+        # A preliminary look can also redirect old waits, before the new batch exists.
+        self.meanwhile(Batches, "fed", deliver)
         report = s.submit("plot")
         self.assertEqual((report["feeds"], report.get("unreached")), (["make-plot", "make-solve"], None))
 
@@ -223,11 +224,11 @@ class Chains(Base):
         self.broken_mesh()
         a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
         self.failed(a)
-        for owner, name in ((Batches, "redirect"), (Batches, "fed"), (Batches, "early"), (Batches, "submission"),
+        for owner, name in ((Batches, "redirect"), (Batches, "fed"), (Batches, "early"), (Batches, "submit"),
                             (engine, "load"), (Path, "write_text")):
             for error in (RuntimeError, KeyboardInterrupt, Error):
                 for start in (s.submit, s.run):
-                    if start == s.run and name in ("submission", "write_text"):
+                    if start == s.run and name in ("submit", "write_text"):
                         continue
                     with self.subTest(name, error=error, start=start), mock.patch.object(owner, name, side_effect=error("odd")):
                         with self.assertRaises(error):
@@ -237,7 +238,7 @@ class Chains(Base):
         self.assertEqual(s.submit("mesh")["operations"], ["make-mesh"])
 
     def test_the_shape_of_the_waits_has_its_own_format(self):
-        self.assertEqual(engine.BATCH_FORMAT, 12)
+        self.assertEqual(engine.BATCH_FORMAT, 13)
 
     # 6
 

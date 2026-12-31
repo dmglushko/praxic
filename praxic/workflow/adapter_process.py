@@ -13,7 +13,7 @@ from types import ModuleType
 from ..store import Error, digest
 from . import machines
 
-_TIMEOUT = 1.5  # Shorter than the study lock wait. Submission runs outside that lock.
+_TIMEOUT = 30  # Includes starting Python and importing the adapter on a busy login node.
 
 
 class Client:
@@ -22,7 +22,7 @@ class Client:
         self.ref = ref
 
     def call(self, method, *args):
-        timeout = 65 if method == "submit" else _TIMEOUT
+        timeout = {"observe": machines.POLL_TIMEOUT, "cancel": machines.POLL_TIMEOUT, "submit": 65}.get(method, _TIMEOUT)
         source = Path(__file__).resolve().parents[2]
         payload = json.dumps([str(self.path), self.ref, method, args], allow_nan=False).encode()
         with subprocess.Popen([sys.executable, "-P", "-m", "praxic.workflow.adapter_process"],
@@ -34,7 +34,13 @@ class Client:
             except subprocess.TimeoutExpired:
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
-                raise Error(f"Machine {self.ref['name']} {method} timed out after {timeout} seconds") from None
+                if method in ("check_options", "memory", "command"):
+                    advice = "No jobs were submitted for this request. Check the adapter and try again with --dry-run"
+                else:
+                    advice = "Check the jobs on the machine before retrying"
+                raise machines.AdapterTimeout(
+                    f"Machine {self.ref['name']} {method} timed out. The adapter did not answer within {timeout} seconds. "
+                    f"{advice}") from None
         if process.returncode or not reply:
             raise Error(f"Machine {self.ref['name']} {method} exited without a reply")
         response = json.loads(reply)
@@ -47,7 +53,10 @@ class Client:
         return response["result"]
 
     def check_options(self, options):
-        self.call("check_options", options)
+        # Every plan checks options first. Ask for the capabilities in the same process.
+        self.slurm_steps, self.slurm_dependencies = self.call("check_options", options)
+        if type(self.slurm_steps) is not bool or type(self.slurm_dependencies) is not bool:
+            raise Error("slurm_steps and slurm_dependencies must be booleans")
 
     def memory(self, size, extra):
         return self.call("memory", size, extra)
@@ -56,13 +65,14 @@ class Client:
         return self.call("command", name, str(script), size, options)
 
     def submit(self, command):
-        return self.call("submit", command)
+        job, self.receipt_cluster = self.call("submit", command)
+        return job
 
     def hint(self, request):
         return self.call("hint", request)
 
     def observe(self, selected, timeout, recover, check):
-        data = self.call("observe", selected, min(timeout, _TIMEOUT), recover, check)
+        data = self.call("observe", selected, min(timeout, machines.POLL_TIMEOUT), recover, check)
         queue = machines.Queue()
         for key in vars(queue):
             setattr(queue, key, data[key])
@@ -94,7 +104,8 @@ def _load(path, ref):
 
 def _invoke(path, ref, method, args):
     adapter = _load(Path(path), ref)
-    if method == "capabilities":
+    if method == "check_options":
+        adapter.check_options(*args)
         return adapter.slurm_steps, adapter.slurm_dependencies
     if method == "command":
         name, script, size, options = args
@@ -102,6 +113,8 @@ def _invoke(path, ref, method, args):
         if isinstance(request, dict) and type(adapter).submit is machines.Machine.submit:
             raise Error("Provide submit(request) to handle a structured request")
         return request
+    if method == "submit":
+        return adapter.submit(*args), getattr(adapter, "receipt_cluster", None)
     if method == "observe":
         queue = machines.observe(adapter, *args)
         return {**{k: getattr(queue, k) for k in vars(machines.Queue())},

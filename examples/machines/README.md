@@ -64,8 +64,10 @@ dependencies in the Python environment. Only the adapter file is checked
 against its recorded digest. Prints are discarded. Raise `praxic.Error` to
 show a message directly. Unexpected errors identify the line in your
 adapter that raised the error or called the failing library.
-The prototype allows 65 seconds for submission and 1.5 seconds per other
-call, including import time. These limits can be too short for a real site.
+Including startup, the prototype allows 65 seconds for submission, five
+seconds for polling and cancellation and 30 seconds per other call. The
+option check also reads the Slurm settings. A poll that times out leaves
+the job unresolved. After a submission timeout check the scheduler before retrying.
 
 ### Prepare and submit
 

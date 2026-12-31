@@ -102,17 +102,61 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Logs from older imports** stayed in the other study. Runs imported before
   imports kept logs show up under `missing_logs`. Import the original study again
   under the same prefix to add them.
-- **Use one host for all changes.** Shared filesystems can grant the same
-  lock independently on two hosts. Concurrent writers can damage the study.
-  Praxic refuses edits and batch changes when it sees a local run on another
-  host, but two writers can start before either sees the other. This also
-  applies to two login nodes. Use `status` or open with `read_only=True`
-  elsewhere. Retry after a write if the read fails. Use `open_study` for
-  edits during a run. Manage local pools on the original host and in the
-  same process namespace. Identical host names with different views of
-  running processes can make a live process appear to have exited. If the host is
-  gone, verify that its processes have
-  stopped before using `collect POOL --confirm-ended`.
+- **Sharing a study needs exclusive hard links.** If several machines link the same
+  name, the filesystem must let one succeed. Praxic refuses changes on a filesystem
+  without hard links. If one claims to have them but lets two succeed, Praxic notices
+  it afterwards and stops, and one of the two changes is lost. All 16 checks passed in five runs on
+  BeeGFS with `8237733`, three between compute nodes and two between a login node and a
+  compute node. **Sharing between two users still needs a real test.** Run
+  [`tests/two_nodes.py`](../tests/two_nodes.py) between two compute nodes, and between a login node and a
+  compute node, before relying on your filesystem.
+- **Many separate runs make many files.** Declaring one command and running it alone adds about
+  23 files and folders: 5 changes, stored copies of its input and result, and 16 in `history/`. So 1000 separate
+  runs take 23,000. Mind a limit on the number of files. One `run` or `submit` of many results needs far
+  fewer, and so does one `study.edit()` block for many changes in Python. The 16 in `history/` are the folder
+  of the pool with six folders in it, the commands (`manifest.json`), the report, what the machine offered
+  (`capacity.json`), the mark that the run ended, the entry that closed the pool, and for each command who took it, its result and
+  its log, and one for the worker. They are separate because workers write them at the same time. Once a
+  pool is in the archive, everything but the logs could be joined into one file. Praxic does not do that yet.
+- **If your disk quota is full, `clean` and `drop` fail too**, because they first have to save changes. Delete
+  the folder `.praxic/copies`, which is always safe, and try again. If that does not free enough,
+  make room outside the study. Never delete anything in `.praxic/changes`.
+- **"Nothing was changed" is about the records.** A refused change can still have stored a copy
+  of an input, or brought back one that was dropped. That is harmless, and `clean` removes it.
+- **Changes from another machine can show up late**, on NFS up to about a minute. Until
+  then you read an older state. Edited source files can look unchanged for as long.
+- **One process at a time changes pools and stored copies**, on all machines together. If its
+  machine is lost, someone has to [confirm that](../praxic/guide.md#several-machines), because nothing
+  tells a lost machine from a slow one. After a wrong confirmation, a process that still runs
+  is refused at its next change, and copies that it was deleting come back. Another file step that
+  it was in the middle of can still happen, such as moving a pool to the archive.
+- **A pool whose jobs are on two Slurm clusters is left to you.** Praxic never cancels or releases it by itself,
+  because both clusters can use the same job numbers. Stop its jobs with `scancel --clusters`, then confirm that they ended.
+- **`judge` and `confirm` only notice changes during the call.** If someone changed the claim or its evidence
+  after you looked but before you called, your judgment is about the new state. Read them again right before.
+- **Do not export into the same folder from two processes.** `save` then can mix their files.
+- **Progress compares clocks.** How long ago a worker on another machine was active can be wrong if the clocks
+  differ. Nothing is decided by it.
+- **Restarted containers, and machines on a network disk,** look like other machines
+  after a restart. Confirm there too. Virtual machines cloned while running can look like one machine.
+- **A local pool can only be managed where it runs**, on the same machine and in the same process
+  namespace. If that is gone, verify that its processes have stopped
+  before using `collect POOL --confirm-ended`.
+- **A process that you stop with Ctrl-Z in the middle of a change** makes others on the same machine
+  wait and then fail with `Busy`. Continue or end it. Other machines go on.
+- **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name, and
+  refuses to submit to another cluster, for example with `--clusters` or `SBATCH_CLUSTERS`.
+  It cannot do so if `scontrol show config` does not work when you submit. Then do not collect the pool from
+  another cluster that shares the folder, because that one may know the same job numbers.
+- **Clocks that are wrong by more than an hour** can hide a change of a source file on a network
+  filesystem, if it happens within the same clock tick as the change before. On Lustre, the
+  machines themselves set the times of files, so `clean` may remove the unfinished
+  copy of a machine whose clock is a day behind. That machine then reports an error.
+- **Copy a study while nobody changes it.** Praxic refuses to change a copy that lacks files of changes, and
+  `verify` lists them. If only the very last ones are missing, it notices that only
+  if `.praxic/copies` has a full copy of a later state. Otherwise the copy looks like an older state of the study.
+- **Do not merge two copies of a study** with a synchronization tool. If both changed, their files have the same
+  names. Praxic usually notices that and stops, but it cannot join them. Use `import`.
 
 ## Results that choose the next steps
 
@@ -169,10 +213,10 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 
 - **Leaving an agent session** can kill local workers and collectors,
   even in `tmux`. A submitted job may keep running. Use a user service
-  on the writer host where available. Check the service log and the
+  where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. A study from before format 15 with an open
+  reports with the submitting version. A study from before format 16 with an open
   pool or an unread failure can be read, but refuses every change until then.
   Since format 11 Praxic keeps reservations in the database. Moving files cannot release
   them. Use the submitting checkout to finish recovery. For formats 9 and 10
@@ -184,8 +228,10 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   Slurm steps. Try a [small study](../examples/machines/README.md) first.
   Keep the adapter, its dependencies and the same machine environment while
   jobs are open. Praxic checks the external Python file only. Keep an exact
-  copy to restore if it changes. External calls can time out after 1.5 seconds
-  (65 for submission). A false end can release a silent remote worker's work
+  copy to restore if it changes. External calls can time out after 30 seconds
+  (5 for polling and cancellation, 65 for submission), including Python startup.
+  A slow call can keep the pool claim long enough for another command to
+  report that the study is busy. Wait and retry. A false end can release a silent remote worker's work
   too early. Check the machine before retrying. A false active report can
   veto confirmation while the adapter still reports it. If the file is
   missing, including after moving it aside, stop jobs directly, verify
@@ -262,7 +308,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   allocation. NFS can cache a missing file for 30 to 60 seconds. Allow
   time for pickup. Additions have worked on a real Slurm cluster. Try
   a small pool on your site before relying on its filesystem.
-- **Slow scheduler polls** can hold the study lock for more than two
+- **Slow scheduler polls** can keep others from changing pools for more than two
   seconds. Another caller can then get `Busy` even for independent work.
   Retry after the poll finishes. Queue inspection and job ID recovery
   share the lock so nobody can archive or replace a batch while the
@@ -429,7 +475,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **Studies in formats 9 to 14** can be read. The first change makes them format 15,
+- **Studies in formats 9 to 15** can be read. The first change makes them format 16,
   which earlier versions refuse. Finish and collect older batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
@@ -437,8 +483,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 - **Automatic file names depend on the study.** A template declared before the
   names `in-x` and `out-y` keeps `x` and `y` when you declare it again, but the same
   script gives the new names in a new study. Look in `praxic plan`, or name the files.
-- **The separate prototypes** used different layouts for machine adapters (12)
-  and decisions (12 and 13). Open those studies with the version that made them.
+- **The separate prototypes** used different layouts for machine adapters (12),
+  decisions (12 and 13) and shared studies (numbered changes in 12). Open those studies with the version that made them.
   There is no automatic conversion.
 - **No migration** from studies of the old system before format 9.
 - **No protection against cheating.** Anyone who can write to the study can change

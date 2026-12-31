@@ -317,19 +317,18 @@ class Slurm(SlurmCase):
         def while_planning(plan):
             # The first client checked for live batches but has not published its own.
             other.append(subprocess.run(
-                [sys.executable, "-c", "from praxic.workflow import batches; batches.LOCK_TIMEOUT = 0.05; "
-                 "from praxic.cli import main; raise SystemExit(main())", "--root", str(self.root), "submit"],
+                [sys.executable, "-m", "praxic", "--json", "--root", str(self.root), "submit"],
                 env={**os.environ, "PYTHONPATH": str(SOURCE)}, capture_output=True,
                 text=True, timeout=10,
             ))
             return tasks(plan)
 
-        with mock.patch.object(self.study, "_tasks", while_planning):
-            sent = self.study.submit()
-        self.finish(sent["batch"])
+        with (mock.patch.object(self.study, "_tasks", while_planning),
+              self.assertRaisesRegex(Error, "still working on w0")):
+            self.study.submit()
+        self.finish(json.loads(other[0].stdout)["batch"])
         self.assertEqual(len(list(self.home.glob("*.args"))), 1)
-        self.assertEqual(other[0].returncode, 2)
-        self.assertIn("another process", other[0].stderr)
+        self.assertEqual(len(list((self.study.home / "batches").iterdir())), 0)
         self.assertTrue(self.study.check()["current"])
 
     def test_a_hidden_pool_still_holds_its_operations(self):
@@ -391,11 +390,10 @@ class Slurm(SlurmCase):
         current.symlink_to(executable.parent)
         (self.home / "sbatch").write_text("#!/bin/sh\necho 41\n")
         (self.home / "squeue").write_text("#!/bin/sh\nexit 0\n")
-        db = s.records.db
         downgrade(s, 10)
         with mock.patch.object(sys, "executable", str(current / executable.name)):
             batch = s.submit()["batch"]
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], VERSION)
+        self.assertEqual(s.records.version, VERSION)
         current.unlink()
         with chdir(self.root):
             subprocess.run(["sh", s.home / "batches" / batch / "job.sh"], check=True, timeout=15)

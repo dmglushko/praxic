@@ -252,7 +252,8 @@ class Judging(StudyCase):
         db, run = self.study.records.db, self.study.run_of(name)["id"]
         facts = json.loads(db.execute("SELECT happened FROM operation WHERE id = ?", (run,)).fetchone()[0])
         self.assertIsNotNone(facts.pop("judged", None))
-        db.execute("UPDATE operation SET happened = ? WHERE id = ?", (json.dumps(facts), run))
+        with self.study.edit():
+            db.execute("UPDATE operation SET happened = ? WHERE id = ?", (json.dumps(facts), run))
         self.study.close()
         self.study = open_study(self.root)
         self.addCleanup(self.study.close)

@@ -445,6 +445,7 @@ class Command(AccessCase):
         key = self.study.run_of("solution4")["id"]
         facts = json.loads(db.execute("SELECT happened FROM operation WHERE id=?", (key,)).fetchone()[0])
         del facts["argv"]
-        db.execute("UPDATE operation SET happened=? WHERE id=?", (json.dumps(facts), key))
+        with self.study.records.edit():
+            db.execute("UPDATE operation SET happened=? WHERE id=?", (json.dumps(facts), key))
         self.assertIsNone(self.report("show", "solution4")["run"]["argv"])
         self.assertIn("command: not recorded", self.cli("show", "solution4"))

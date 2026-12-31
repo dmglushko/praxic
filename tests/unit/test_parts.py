@@ -3,7 +3,6 @@
 import json
 import os
 import shutil
-import sqlite3
 import tempfile
 import time
 import unittest
@@ -350,12 +349,14 @@ class NothingIsForgotten(PartCase):
         "tag": "name hidden about",
         "tagged": "data tag source",
         # Work in progress stays with the study that started it. See part.json.
-        "pool": "name archived owner submitter jobs request outcomes problems delivered machine follower",
-        "batch": "name pool number admitted operations report",
+        "claim": "id holder",
+        "study": "id",
+        "pool": "name archived owner submitter jobs request outcomes problems delivered machine follower cluster",
+        "batch": "name pool number admitted operations report attempt",
         "reservation": "operation batch",
         "sqlite_sequence": "name seq",
     }
-    FILES = {"study.db", "blobs", "logs", "digests.db", "part.json", "history", "batches", "batches.lock", "digests.db-journal"}
+    FILES = {"changes", "copies", "study.db", "blobs", "logs", "digests.db", "part.json", "history", "batches", "batches.lock", "digests.db-journal"}
 
     def rows(self, study, strip=""):
         """All records of a study, with contents in place of what differs between equal studies."""
@@ -1537,9 +1538,8 @@ class Interface(PartCase):
         report = json.loads(out.call_args.args[0])
         self.assertEqual((report["folder"], report["results"], report["data_complete"]),
                          (str(self.away / "p"), ["solution4"], True))
-        with sqlite3.connect(self.away / "p/.praxic/study.db") as db:
-            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-        db.close()
+        with praxic.open_study(self.away / "p") as part:
+            self.assertEqual(part.records.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         for argv in (["check"], ["verify"], ["run"], ["view", str(self.away / "graph.html")]):
             with mock.patch("builtins.print"):
                 self.assertEqual(main(["--root", str(self.away / "p"), *argv]), 0, argv)
