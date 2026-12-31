@@ -426,7 +426,10 @@ from stdout. You can also prepare a JSON object and implement `submit` for
 a service API. See the [workstation example and trial](../examples/machines/README.md)
 for available options, environment and checks. Each external call starts a
 new process with a timeout. Multiple nodes still need Slurm steps. All
-workers must see the same paths.
+workers must see the same paths. If you set `PRAXIC_MACHINES`, Praxic puts
+that directory in the worker script, including for Slurm jobs submitted with
+`--extra=--export=NONE`. A waiting worker may need another machine's adapter
+to check whether its input can still arrive.
 
 Keep the adapter and its environment installed until the pool ends. Adapter
 code runs with your permissions, including during preview. `collect`, `add`
@@ -590,7 +593,11 @@ The second report lists the operation and its batch under `awaits`.
 
 - **When the input arrives**, the waiting workers take it without a client.
   You can collect the batches in any order. Collecting the solution also imports
-  the mesh it used.
+  the mesh it used. If the machine that made the mesh is unreachable, plain
+  `collect` still imports both results from their files and reports the machine
+  error. The mesh pool stays open until you resolve it. If the mesh manifest or
+  the result itself is missing, restore the files and retry collection. Praxic
+  keeps the solution for that retry.
 - **If the input fails**, is cancelled or loses all its workers, what needs it is
   `blocked`, `collect` gives the reason under `awaits` and exits with `1`.
   Correct the input and submit the last target again.

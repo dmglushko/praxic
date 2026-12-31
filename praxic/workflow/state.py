@@ -86,7 +86,7 @@ class State:
 
     def unread(self):
         """Archived pools with a failure that no caller has seen."""
-        if not self.ready:
+        if self.records.version < WITH_POOLS:
             return []
         return [row["name"] for row in self.records.db.execute("SELECT name FROM pool WHERE archived ORDER BY name")]
 

@@ -1,6 +1,7 @@
 """Plan and reserve single-use worker slots before asking a machine to start them."""
 
 import json
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -174,8 +175,10 @@ def submit(adapter, ref, batch, slots, known, state):
         command = shlex.join(job["worker"])
         log = batch / "logs" / f"worker-{job['name']}"
         environment = f"export PYTHONPATH={shlex.quote(str(source))}\n"
-        if "sha256" in ref:
-            environment += f"export PRAXIC_MACHINES={shlex.quote(str(adapter.path.parent))}\n"
+        # A Slurm job can also need an installed adapter to check another pool.
+        directory = str(adapter.path.parent) if "sha256" in ref else os.environ.get("PRAXIC_MACHINES")
+        if directory is not None:
+            environment += f"export PRAXIC_MACHINES={shlex.quote(directory)}\n"
         # Slurm can start its copy of this script before the pool is visible.
         # Keep the scheduler's output stream then, so the worker can wait for the pool.
         redirect = f"if [ -d {shlex.quote(str(log.parent))} ]; then exec >>{shlex.quote(str(log))} 2>&1; fi"

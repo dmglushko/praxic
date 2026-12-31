@@ -1,6 +1,7 @@
 """What crosses pool and study boundaries."""
 
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -64,6 +65,90 @@ class Together(QueueCase):
         (installed / "reply").write_text("1")
         self.enterContext(patch.dict(os.environ, PRAXIC_MACHINES=str(installed)))
         return installed
+
+    def collect_with_unreachable_supplier(self):
+        s, installed = self.study, self.install()
+        supplier = s.submit("mesh", machine="lab")["pool"]
+        (installed / "listing").write_text(f"praxic-{supplier} 1 up")
+        child = s.submit("solve")["pool"]
+        self.work(supplier, slot=0)
+        self.work(child, slot=0)
+        self.gone("1", state="COMPLETED")
+        (installed / "lab.py").unlink()
+        client = self.start("collect")
+        _, err = client.communicate(timeout=15)
+        self.assertEqual(client.returncode, 2, err)
+        self.assertIn(supplier, err)
+        self.assertTrue((s.home / "history" / child).is_dir())
+        self.assertEqual(s.batches.active(), [s.batches.path(supplier)])
+        return supplier, installed
+
+    def test_collect_imports_the_input_even_when_its_machine_cannot_be_reached(self):
+        supplier, installed = self.collect_with_unreachable_supplier()
+        self.assertEqual(self.states("mesh", "solve"), {"mesh": "current", "solve": "current"})
+        self.assertEqual(self.study.read("solve"), b"MESH 1\n")
+        (installed / "lab.py").write_text(DELAYED)
+        (installed / "listing").write_text(f"praxic-{supplier} 1 down")
+        self.assertTrue(self.study.collect()[supplier]["succeeded"])
+        self.assertFalse(self.study.run("solve")["ran"])
+
+    def test_setting_aside_the_unreachable_supplier_keeps_what_collect_imported(self):
+        supplier, _ = self.collect_with_unreachable_supplier()
+        self.study.collect(supplier, set_aside=True)
+        self.assertEqual(self.states("mesh", "solve"), {"mesh": "current", "solve": "current"})
+        self.assertFalse(self.study.run("solve")["ran"])
+
+    def test_missing_supplier_manifest_holds_the_dependent_result_for_retry(self):
+        s = self.study
+        s.use("mesh", name="make-other", inputs={"n": 7}, outputs={"o": "other"})
+        supplier, child, side = [s.submit(target)["pool"] for target in ("mesh", "solve", "other")]
+        for batch in (supplier, child, side):
+            self.work(batch, slot=0)
+        self.gone("1", "2", "3", state="COMPLETED")
+        manifest = s.batches.path(supplier) / "manifest.json"
+        saved = manifest.rename(self.root / "saved")
+        for name in (child, None):
+            with self.subTest(name=name), self.assertRaisesRegex(Error, f"{child}.*{supplier}"):
+                s.collect(name)
+        self.assertIsNone(s.run_of("solve"))
+        self.assertTrue((s.home / "history" / side).is_dir())
+        self.assertTrue(s.batches.path(child).is_dir())
+        saved.rename(manifest)
+        self.assertTrue(s.collect(child)[child]["succeeded"])
+        self.assertEqual(self.states("mesh", "solve"), {"mesh": "current", "solve": "current"})
+
+    def test_an_input_publication_lost_after_use_can_be_restored_before_collection(self):
+        s = self.study
+        supplier, child = [s.submit(target)["pool"] for target in ("mesh", "solve")]
+        for batch in (supplier, child):
+            self.work(batch, slot=0)
+        self.gone("1", "2", state="COMPLETED")
+        result = s.batches.path(supplier) / "results/0"
+        saved = result.rename(self.root / "saved")
+        for damage in ("missing", "damaged"):
+            if damage == "damaged":
+                result.write_text("{")
+            for name in (child, None):
+                with self.subTest(damage=damage, name=name), self.assertRaisesRegex(Error, f"{child}.*{supplier}"):
+                    s.collect(name)
+            self.assertIsNone(s.run_of("solve"))
+            self.assertCountEqual([p.name for p in s.batches.active()], [supplier, child])
+        saved.replace(result)
+        self.assertTrue(s.collect()[child]["succeeded"])
+        self.assertEqual(self.states("mesh", "solve"), {"mesh": "current", "solve": "current"})
+        self.assertFalse(s.run("solve")["ran"])
+
+    def test_slurm_with_no_export_can_check_a_supplier_on_an_installed_machine(self):
+        s, installed = self.study, self.install()
+        supplier = s.submit("mesh", machine="lab")["pool"]
+        (installed / "listing").write_text(f"praxic-{supplier} 1 up")
+        child = s.submit("solve", extra=["--export=NONE"])["pool"]
+        self.assertIn("--export=NONE", self.args(1))
+        (installed / "listing").write_text(f"praxic-{supplier} 1 down")
+        # No worker ever started for the mesh. Only the adapter knows that its job ended.
+        subprocess.run([s.batches.path(child) / "job.sh"], check=True, timeout=15,
+                       env={"HOME": str(self.root), "PATH": os.environ["PATH"]})
+        self.assertEqual(self.log(child).made["data mesh"]["status"], "unfinished")
 
     def test_upgraded_study_waits_across_machines_and_hands_over_the_result(self):
         s, installed = self.study, self.install()

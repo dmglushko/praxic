@@ -163,10 +163,12 @@ limits on CPUs, memory and concurrent jobs per user.
 - **A spare worker may repeat a command** if shared storage temporarily
   hides a finished result. Make commands safe to repeat. Use a single
   worker if a second execution is costly.
-- **A pool that Praxic cannot read** holds up the work it contains, and
-  `collect` without a name ends with an error after collecting the others. Wait or
-  restore the files. Otherwise verify that it stopped and use
-  `collect POOL --set-aside`, which keeps its files.
+- **A pool that Praxic cannot read** can hold up collection of work that used
+  its results. Plain `collect` finishes unrelated pools and names the problem.
+  Restore the files and retry. If recovery is impossible, verify that all
+  workers stopped before using `collect POOL --set-aside`. This keeps the files
+  but releases the pool without importing missing results. You may then need
+  to compute those inputs again.
 - **A local run on another host** stops all changes to the study until it ends.
 - **A job stuck in `COMPLETING`** still counts as running, so even
   `--confirm-ended` waits until Slurm clears it.

@@ -956,6 +956,14 @@ Keep the same dispute record for all machines, by job ID as in
 Only ask Slurm to hold jobs for tickets from the same machine and adapter version.
 Other workers can wait within their time limit. This lets a new adapter work without
 implementing queue dependencies.
+
+On 2026-12-31 we separated a failed machine check from a failed read of the
+files. Reporting both as an unreadable pool let collection archive a solution
+without its mesh. Import the recorded inputs even during an outage. When a
+supplier's manifest or the result it published is missing, keep the affected
+pools for retry. Revisit if workers ever publish the full input records with
+their own results.
+
 Finish active pools and collect unread reports before switching. Revisit
 trust and timeouts after trying a second real scheduler.
 

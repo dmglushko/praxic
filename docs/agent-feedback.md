@@ -12,6 +12,17 @@ A broken `jobs.json` could stop `--set-aside` itself. The recovery tests now
 cover unreadable files, directories and JSON with the wrong shape. The
 originals stay with the pool and the rebuilt record keeps disputed IDs.
 
+An independent reviewer found that plain `collect` archived a solution without
+its mesh while the mesh machine was unreachable. The implementation agent
+reproduced this with and without `--set-aside`. Both results now stay current.
+A missing supplier manifest also went unnoticed in named collection. Tests
+now cover restoring that manifest or a missing or damaged result and retrying.
+A Slurm worker started with only `HOME` and `PATH` found the configured
+adapter directory and reported the end of a supplier that never started.
+Extracting from an older study with an unread failure no longer reports
+an archived pool as unfinished. The original study still needs the old
+version to deliver that failure before an upgrade.
+
 ## Third adapter review, 31 December 2026
 
 All three reviewers wrote working adapters. The DelftBlue trial passed

@@ -41,6 +41,14 @@ def _restore(pool):
     return f"Retry when its files are visible, restore them, or {_aside(pool)}"
 
 
+class _UnreadableSupplier(Error):
+    """The files of another pool are needed to import this batch."""
+
+    def __init__(self, pool, batch, problem):
+        self.pool = pool
+        super().__init__(f"Cannot import inputs from batch {batch}. {problem}")
+
+
 class Progress(NamedTuple):
     operations: dict
     unreadable: dict
@@ -91,7 +99,8 @@ class Batches:
         if self.state.ready:
             return []
         if self.state.records.version >= WITH_POOLS:
-            return [row["name"] for row in self.state.records.db.execute("SELECT name FROM pool ORDER BY name")]
+            return [row["name"] for row in self.state.records.db.execute(
+                "SELECT name FROM pool WHERE NOT archived ORDER BY name")]
         try:
             listed = json.loads((self.home / "active-pools.json").read_bytes())
         except (FileNotFoundError, ValueError):
@@ -104,7 +113,7 @@ class Batches:
             return
         unread = [p.name for p in (self.home / "unreported").glob("*")
                   if (self.history / p.name / "report.json").is_file()]
-        if old := [*self._old(), *unread]:
+        if old := [*self._old(), *self.state.unread(), *unread]:
             raise Error(f"An older version of Praxic still has work here: {', '.join(old)}. "
                         "Collect it with the version that submitted it before changing the study")
 
@@ -994,16 +1003,19 @@ class Batches:
             views = {b: Pool(b, parts[b], parts.departed, records[b.name], confirmed=confirm_ended)
                      for b, parts in batches.items()}
             poll(views.values(), self.state, collecting=True, independent=independent)
-            for batch, view in list(views.items()):
-                if independent and view.problem:
-                    self._issues[batch] = view.unknown or view.problem
-                    del views[batch]
-                    continue
-                if automatic and not view.pending:
-                    view.require_known()
+            if automatic:
+                for view in views.values():
+                    if not view.pending:
+                        view.require_known()
         except Error as exc:
             raise self._interrupted(reports, exc) from None
+        # A machine can be unreachable while its published results are readable.
+        # Let other batches import the inputs they used before reporting these problems.
+        deferred, keep = {}, set()
         for batch, view in views.items():
+            if independent and view.problem:
+                deferred[batch] = view.unknown or view.problem
+                continue
             try:
                 parts = batches[batch]
                 report = _pool_report(self.state, batch, parts, self._with_supplies(bring_in), view.running,
@@ -1038,15 +1050,22 @@ class Batches:
                 elif view.request and view.problem == view.unchecked:
                     submission.add_submission_details(view.request, report)
             except (Error, OSError, json.JSONDecodeError, sqlite3.OperationalError) as exc:
+                if independent and isinstance(exc, _UnreadableSupplier):
+                    keep.add(exc.pool)  # Its own report may have counted a missing result as unfinished.
+                    deferred[batch] = f"Cannot collect batch {batch.name}: {exc}"
+                    continue
                 raise self._interrupted(reports, exc, batch) from None
             if view.unknown:
                 report.setdefault("warnings", []).append(view.unknown)
                 if view.pending:
                     report["unconfirmed"] = view.pending
             reports[batch.name] = report
+        self._issues.update(deferred)
         # Archive last, so that an error in a later batch cannot hide an
         # earlier failure on retry. Importing again is harmless.
         for batch, view in views.items():
+            if batch in deferred or batch in keep:
+                continue
             report = reports[batch.name]
             if not report["running"]:
                 if confirm_ended:
@@ -1071,10 +1090,12 @@ class Batches:
             for wait in manifest["awaits"]:
                 made = results.get(wait, {})
                 if "batch" in made:
-                    names, used = sources.setdefault((made["pool"], made["batch"]), (set(), set()))
+                    names, used = sources.setdefault((made["pool"], made["batch"]), (set(), {}))
                     names.add(made["operation"])
                     if made["status"] in ("supplied", "failed"):
-                        used.add(made["task"])
+                        outputs = used.setdefault(made["task"], {})
+                        if made["status"] == "supplied":
+                            outputs[made["output"]] = made["digest"]
             for (pool, batch), (names, used) in sources.items():
                 more = {(batch, "operation", name) for name in names} | {(batch, "command", name) for name in used}
                 if more <= seen or not names & self.state.reserved(batch):
@@ -1082,8 +1103,8 @@ class Batches:
                 seen.update(more)
                 try:
                     source, theirs = self._part(pool, batch)
-                except Error:
-                    continue  # Its problem is reported there. A run recorded here can still be reused later.
+                except Error as exc:
+                    raise _UnreadableSupplier(self.path(pool), batch, exc) from None
                 # Leave the report and the release to a collection of that batch.
                 _report(self.state, self.path(pool), source, theirs, together, True, False, [], used=used)
             return bring_in(folder, manifest, results)
@@ -1368,13 +1389,20 @@ def _pool_report(state, pool, parts, bring_in, running, *, release=True):
     return report
 
 
-def _report(state, pool, batch, manifest, bring_in, running, release, claims, used=()):
+def _report(state, pool, batch, manifest, bring_in, running, release, claims, used=None):
+    used = used or {}  # command -> outputs and digests another batch received, empty for a failure
     previous = state.report(batch.name)
     done = set(manifest["order"]) - state.reserved(batch.name)
     if len(done) == len(manifest["order"]):
         return previous
     # A local run too can be recovered from another host on shared storage.
     results = engine.results(batch, manifest, final=not running, used=used)
+    # A worker already used these outputs. A missing or damaged publication cannot
+    # be treated as an unfinished command when importing what depended on it.
+    for name, expected in used.items():
+        outputs = results.get(name, {}).get("outputs", {})
+        if name not in done and not expected.items() <= outputs.items():
+            raise _UnreadableSupplier(pool, batch.name, f"Restore the result of {name} and retry collection")
     # Twins and their command finish together. Never bind a released
     # operation again, even if a later edit makes the old run fit better.
     pending = [n for n in manifest["order"] if n not in done]

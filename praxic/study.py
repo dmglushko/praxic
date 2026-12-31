@@ -1789,7 +1789,9 @@ class Study(Graph):
         bare = [self._brief(row) for name, row in sorted(self.records.data.items()) if name not in hidden
                 and row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
         running = sorted([*pools, *unreadable])
-        steps = [f"praxic collect {name}" for name in self.batches.unreported()]
+        unread = self.batches.unreported()
+        older_unread = unread if unread and not self.batches.state.ready else []
+        steps = [f"praxic collect {name}" for name in unread]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
         warnings = [warning for info in pools.values() for key in ("worker_conflicts", "warnings")
                     for warning in info.get(key, ())]
@@ -1798,9 +1800,9 @@ class Study(Graph):
                             "exit can make queued and running counts inaccurate. Verify on the host running the pool.")
             steps = [f"manage local pool {name} on {host}. Process status cannot be verified here"
                      for name, host in remote.items()]
-        elif unreadable:
-            steps = [f"Collect {name} with the version that submitted it" for name in progress.incompatible]
-            if len(unreadable) > len(steps):
+        elif unreadable or older_unread:
+            steps = [f"Collect {name} with the version that submitted it" for name in progress.incompatible + older_unread]
+            if len(unreadable) > len(progress.incompatible):
                 steps.append("Retry status when all pool files are visible")
         elif running:
             steps.append("praxic collect")
@@ -1812,8 +1814,9 @@ class Study(Graph):
             op = self.producer(name)
             if op and op["kind"] == "lean" and entry["state"] == OUT_OF_DATE:
                 proofs[name] = self.run_of(name)["facts"]
-        if not running and any(entry["state"] in (OUT_OF_DATE, NOT_RUN, "failed", "blocked") and name not in proofs
-                               for name, entry in check["problems"].items()):
+        if not running and not older_unread and any(
+                entry["state"] in (OUT_OF_DATE, NOT_RUN, "failed", "blocked") and name not in proofs
+                for name, entry in check["problems"].items()):
             steps.append("praxic plan, then praxic run")
         for facts in {f["project"]: f for f in proofs.values()}.values():
             if source := facts.get("imported"):

@@ -303,7 +303,10 @@ release work. A worker can still report its own exit. Every check during manual 
 vetoes release on seeing a live job under a saved number. Cancellation
 tries the pool stop marker first and passes the expected request name
 with each ticket.
-Unnamed collection can finish healthy pools before reporting adapter errors.
+Unnamed collection sets adapter errors aside until every readable pool has had a
+chance to import the inputs it used. A failed poll leaves the supplier's files
+available to that import. When the files themselves cannot supply the recorded
+result, keep both pools for retry and finish collecting unrelated pools.
 Automatic collection before new work still checks all selected pools first.
 Slurm also consults accounting for unresolved names and known IDs missing from the queue.
 In the queue, array elements and heterogeneous components share the parent

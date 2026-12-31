@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from praxic import Error, open_study
+from praxic import Error, open_study, text
 from praxic.graph.records import VERSION
 from praxic.workflow import engine, submission
 from tests.helpers import downgrade, stranded
@@ -306,6 +306,18 @@ class Discovery(SlurmCase):
         self.study.batches.defer = False
         self.study.batches._delivered.clear()
         return self.study.home / "history" / batch.name
+
+    def test_an_unread_failure_in_an_older_study_is_not_unfinished_work(self):
+        archived = self.failed_unread()
+        s = self.study
+        downgrade(s, 12)
+        report = s.extract(self.root / "part", ["o0"])
+        self.assertNotIn("unknown_pools", report["part"])
+        self.assertNotIn("could not be read there", text.render("extract", report))
+        self.assertEqual(s.status()["running"], [])
+        self.assertEqual(s.status()["next"], [f"Collect {archived.name} with the version that submitted it"])
+        with self.assertRaisesRegex(Error, archived.name):
+            s.value("extra", 1)
 
     def test_a_lost_or_damaged_report_neither_blocks_work_nor_hides_the_failure(self):
         for damage in (lambda f: shutil.rmtree(f), lambda f: (f / "report.json").write_text("")):
