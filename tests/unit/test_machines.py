@@ -69,6 +69,7 @@ class MachineCase(StudyCase):
             return LINK(source, target, **options)
         patch = mock.patch.object(os, "link", link)
         patch.start()
+        self.addCleanup(patch.stop)
         return patch
 
     def numbers(self):
@@ -755,17 +756,28 @@ class Work(MachineCase):
     def test_a_judgment_never_carries_the_words_of_someone_else(self):
         s, other = self.study, self.open()
         s.value("seen", 1)
+        alice, bob = ("It holds", "saw it hold", "Alice"), ("It FAILS", "saw it fail", "Bob")
 
-        def meanwhile():
-            with on("other"):
-                other.judge("c", "It FAILS", reasoning="saw it fail", evidence=["seen"], who="Bob")
+        def judge(study, words):
+            study.judge("c", words[0], reasoning=words[1], evidence=["seen"], who=words[2])
 
-        self.at_link(meanwhile)
-        s.judge("c", "It holds", reasoning="saw it hold", evidence=["seen"], who="Alice")
-        for study in (s, other):
-            shown = study.show("c")
-            self.assertEqual((shown["contents"], shown["run"]["who"], study.read("c.reasoning"), shown["state"]),
-                             ("It holds", "Alice", b"saw it hold", "current"))
+        def meanwhile(source, target, before):
+            if before:
+                with on("other"):
+                    judge(other, bob)
+            LINK(source, target)
+            if not before:
+                with on("other"):
+                    judge(other, bob)
+
+        for before, last in ((True, alice), (False, bob)):
+            self.at_link(instead=lambda *paths, before=before: meanwhile(*paths, before))
+            judge(s, alice)
+            for study in (s, other):
+                shown = study.show("c")
+                words = shown["contents"], study.read("c.reasoning").decode(), shown["run"]["who"]
+                self.assertEqual((words, shown["state"]), (last, "current"))
+            s.judge("c", "Reset", reasoning="none", evidence=["seen"], who="nobody")
 
     def test_a_poll_that_finds_nothing_new_leaves_nothing_behind(self):
         s = self.study

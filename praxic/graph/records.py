@@ -44,6 +44,7 @@ STEPS = {}
 VERSION = max([SINCE, *STEPS])
 OLDER = 9, 10, 11  # in one file. These can be read, and the first change makes them current
 ATTEMPTS = 10  # how often to repeat a change that another machine overtook
+COPY_AFTER = 32  # save a full copy after so many changes, or more if the study is large
 CLAIM_WAIT = 10  # seconds to wait for a process that is deleting stored copies
 SCHEMA = """
 CREATE TABLE data (
@@ -534,7 +535,7 @@ class Records:
         """Save a full copy once reading the changes since the last one gets slow. Failing is harmless."""
         def due():
             number, size = self._copied
-            return self._number - number >= 32 + size // 65536
+            return self._number - number >= COPY_AFTER + size // 65536
 
         if not due():
             return
