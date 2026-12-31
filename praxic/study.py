@@ -670,7 +670,7 @@ class Study(Graph):
         """
         self.records.refresh(now=True)
         links = Links(self)
-        names = choices.goals(self, self._targets(targets), links) if targets else self._results_and_loose_ends()
+        names = choices.goals(self, self._targets(targets), links) if targets else self._results_and_loose_ends(links)
         states = self.states(names, links=links)
         above, dropped = states.keys(), set()
         if not targets and (asked := [n for n in names if states[n]["state"] != UNCHOSEN]) != names:
@@ -682,9 +682,12 @@ class Study(Graph):
         above = sorted(above, key=lambda n: self.records.data[n]["rank"])
         current = all(states[n]["state"] in FINE for n in names)
         gone = self._without_bytes(self._goals_and_steps(targets, links)) if targets else []
-        plan = {"run": [], "reused": {}} if current and not gone else self._plan(*targets)
         shown = {n: states[n] for n in above}
         check = self._check_report(shown)
+        # A claim alone cannot give a worker anything to do.
+        unresolved = (n for n in check["problems"] if states[n]["state"] != UNCHOSEN)
+        work = not current and any((op := links.maker(n)) and op["kind"] == "execute" for n in unresolved)
+        plan = self._plan(*targets) if gone or work else {"run": [], "reused": {}}
         self._observe(check, shown, links=links, states=shown)
         add(check, {*check["problems"], *gone, *(d for op in plan["run"] for d in op["outputs"].values())})
         if refused := {self.producer(n)["name"]: f"{n} cannot be followed: {links.steps(n)[1]}"
@@ -700,10 +703,11 @@ class Study(Graph):
         return {**report, "succeeded": report["succeeded"] and done, "current": current,
                 "problems": {n: entry for n, entry in check["problems"].items() if n in asked}}
 
-    def _results_and_loose_ends(self):
+    def _results_and_loose_ends(self, links):
         """All results, and what no step uses. The state of a step tells about the values and claims that it uses."""
-        claims = {rule["claim"] for rule in self.records.rules.values()}
-        return [n for n in self.names() if self.producer(n) or not self.records.users.get(n) and n not in claims]
+        results = self.records.makers
+        claims = {claim for name in results for claim in links.claims(name)} if self.records.rules else set()
+        return [n for n in self.names() if n in results or not self.records.users.get(n) and n not in claims]
 
     def _without_bytes(self, names):
         """Those that have a result whose stored copy was deleted."""
@@ -959,9 +963,9 @@ class Study(Graph):
                                             pending={*pending, *waits}, **options)
             told(plan)
             try:
-                commands = self._tasks(plan)
-                more = known.among(commands)
-                for task in commands[0] if fits and not any(more) else ():
+                tasks, _, twins = commands = self._tasks(plan)
+                more = known.among(tasks, twins)
+                for task in tasks if fits and not any(more) else ():
                     with _preparing({"name": task.get("sized_by", task["name"])}):
                         fits(task)
             except _Unprepared as exc:
@@ -979,14 +983,21 @@ class Study(Graph):
                 raise Error(f"Cannot plan around {', '.join(sorted(excluded))}. This is a bug in Praxic")
             plan = None
 
-    def _known_failures(self, names):
-        """Commands of these operations that failed and would fail again."""
-        known, links = Known(), Links(self)
+    def _failed_commands(self, names):
+        """The commands that failed, even if a step has since reused a different result."""
+        links = Links(self)
         for name, entry in self.batches.state.failures().items():
-            op = self.records.ops.get(name)
-            if name in names and op and ("blocked_by" not in entry or "ran" in entry) and (
-                    self._last_failure(op, entry, links)):
-                known.fail(name, self.recipe(op), self._resources(op), entry.get("ran", entry["inputs"]))
+            if "blocked_by" in entry or names is not None and name not in names:
+                continue
+            if (op := self.records.ops.get(name)) and (
+                    match := self._last_failure(op, entry, links, bindings=entry.get("bindings"))):
+                yield op, entry, match
+
+    def _known_failures(self, names=None):
+        known = Known()
+        for op, entry, _ in self._failed_commands(names):
+            for request in entry.get("requests") or [self._resources(op)]:
+                known.fail(op["name"], self.recipe(op), request, entry["inputs"])
         return known
 
     def _tasks(self, plan, *, dry_run=False):
@@ -1027,9 +1038,11 @@ class Study(Graph):
                         values[port] = {**ref, "name": row["name"]}
                     counted[port] = {**ref, "name": own.get(port)}
                 recipe = self.recipe(op)
+                bindings = self._bindings(op)
+                declaration = self._attempt_basis(op, bindings)
                 if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                     same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
-                                        "declaration": self._attempt_basis(op), "resources": self._resources(op),
+                                        "declaration": declaration, "resources": self._resources(op),
                                         "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
                     twins_of.setdefault(twin, []).append(same[op["name"]] | {"name": op["name"]})
                     continue
@@ -1039,7 +1052,7 @@ class Study(Graph):
                     program = self._program(op, program)
                 tasks.append({
                     "name": op["name"], "program": program, "argv": spec["argv"],
-                    "declaration": self._attempt_basis(op),
+                    "declaration": declaration, "bindings": bindings,
                     "names": names, "values": values, "stage": stage,
                     "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                     "wanted": wanted, "fresh": op["name"] in plan["fresh"],
@@ -1572,21 +1585,20 @@ class Study(Graph):
 
     # Looking at results --------------------------------------------------------
 
-    def _attempt_basis(self, op):
-        """A failure applies to this declaration, even for an attempted fresh repeat.
-
-        Include resource limits and the results then in place. These affect
-        reporting only. A successful reuse can replace a result without a batch,
-        but not with one whose stored copy was deleted.
-        """
+    def _bindings(self, op):
+        """A result with deleted bytes does not replace a failed attempt to restore it."""
         lost = self._without_bytes(op["outputs"].values())
-        runs = {n: None if n in lost else self.data(n)["run"] for n in op["outputs"].values()}
-        return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
-                             op["inputs"], op["outputs"], runs]))
+        return {n: None if n in lost else self.data(n)["run"] for n in op["outputs"].values()}
 
-    def _last_failure(self, op, failure, links):
-        """Compare the bytes passed to the command, regardless of their support or freshness."""
-        if not failure or op["kind"] != "execute" or failure["declaration"] != self._attempt_basis(op):
+    def _attempt_basis(self, op, bindings):
+        return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
+                             op["inputs"], op["outputs"], bindings]))
+
+    def _last_failure(self, op, failure, links, *, bindings=None):
+        """Check the declaration and actual inputs. For a mark on a result, also check its current binding."""
+        if op["kind"] != "execute":
+            return None
+        if failure["declaration"] != self._attempt_basis(op, bindings or self._bindings(op)):
             return None
         own = self.own_names(op)
         try:

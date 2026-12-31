@@ -12,7 +12,7 @@ import sqlite3
 import time
 
 from .store import Error, dumps
-from .twins import Known, asked
+from .twins import Known
 from .workflow import engine, failures, slurm
 
 TRIES = 3  # allocations that may end while a command runs before we give up on it
@@ -175,7 +175,7 @@ class Follower:
         plan, commands, waits, self.fails = self._plan(held)
         others = {held[op] for op in waits.values()}  # pools that do work equal to ours, whoever asked for it
         self.watched |= dict.fromkeys(others)
-        cut, self.cut = self.cut.among(commands)[0], Known()
+        cut, self.cut = self.cut.among(commands[0])[0], Known()
         if cut:
             self._stop(", ".join(sorted({self.cut_in[name] for name in cut.values()})))
             return None
@@ -208,7 +208,7 @@ class Follower:
     def _plan(self, held):
         """What can start now. What cannot be prepared or fits no job of ours counts as failed."""
         study, self.unfit = self.study, {}
-        known = study._known_failures(study.batches.state.failures())
+        known = study._known_failures()
         for name, recipe, resources, inputs, _ in self._given_up():
             known.fail(name, recipe, resources, inputs)
         for name, task, results in study.batches.under_way():
@@ -312,17 +312,16 @@ class Follower:
             raise _Fatal from Error(f"{self.limited[pool]}. The jobs that Slurm did accept cannot run "
                                     + ", ".join(name for part in parts for name in part["unfinished"]))
         for part, manifest, results in self._left(report):
+            limits = failures.requests(manifest)
             for name in part.get("interrupted", ()) if begun or progress else part["unfinished"]:
                 if not (task := manifest["tasks"].get(name)):
                     continue
                 inputs = failures.inputs(task, results)  # what it really got, also for those that share it
-                for step in (task, *(twin for twin in manifest["twins"].values() if twin["of"] == name)):
-                    # The same after a restart of the command, but not after a change to it.
-                    resources = asked(step)
-                    one = self.lost.setdefault(dumps([step["recipe"], resources, inputs]),
-                                               (name, step["recipe"], resources, inputs, set()))
+                for i, resources in enumerate(limits[name]):
+                    one = self.lost.setdefault(dumps([task["recipe"], resources, inputs]),
+                                               (name, task["recipe"], resources, inputs, set()))
                     one[-1].add(pool)
-                    if step is task:
+                    if i == 0:
                         self._say(f"Pool {pool} ended before {name} did (allocation {len(one[-1])} of {TRIES})")
 
     # What we tell -----------------------------------------------------------------
@@ -371,6 +370,11 @@ class Follower:
 
             failed = {**check.get("failures", {}), **{name: {"error": why} for name, why in self.unfit.items()}}
             report["failed"] = {name: failed[name] for name in lacking(failed)}
+            # Equal work can fail outside the graph above the targets.
+            causes = {self.fails[name] for name in lacking(self.fails)} - report["failed"].keys() - given_up
+            if causes:
+                for op, _, failure in study._failed_commands(causes):
+                    report["failed"][op["name"]] = {"results": list(op["outputs"].values()), **failure}
             report["unfinished"] = lacking(sorted(lost))
             report["blocked"] = [name for name in lacking(dict.fromkeys([*check.get("blocked", {}), *self.fails]))
                                  if name not in report["failed"] and name not in lost]

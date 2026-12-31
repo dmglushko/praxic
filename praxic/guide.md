@@ -220,7 +220,8 @@ Each name belongs to one decision, so without a prefix the second case is refuse
   that needs review or a withdrawn input gives `1`, as with `follow`. **Without names** both
   exit `0` once everything that they can run is done, so `praxic run && praxic prove FOLDER` works.
   They still list claims that need review and what is withdrawn, also values and claims that no step
-  uses. Ask `praxic check` if the whole study is up to date.
+  uses. A rule on a template counts as a use only if a step inherits it.
+  Ask `praxic check` if the whole study is up to date.
 - **`plan`** lists steps under "Waits for a decision" while a new decision could
   still drop them. They do not run before that.
 - **If a rule fails**, its log is in the report like for any command, and other branches
@@ -273,9 +274,12 @@ first stop the service (`systemctl --user stop refine`), then run `praxic cancel
 that on with `loginctl enable-linger`. If your site does not allow it, ask the administrators.
 
 - **Failed work** is not tried again until you change it or `submit` it yourself, also not
-  as a step with another name. A command that was running when its job ended, for example at walltime,
-  gets three allocations. Steps that had no turn yet do not count. A restarted follower counts
-  from zero.
+  as a step with another name. When steps share a command, its failure counts
+  for the inputs it actually received and each step's requested limits.
+  The report names the command that failed even if you asked only for another
+  step that needs the same work. A command running when its job ended,
+  for example at walltime, gets three allocations. Steps that had no turn yet
+  do not count. A restarted follower counts from zero.
 - **A step that cannot start** counts as failed, and the others go on. Examples are a step too large
   for the job options, a program that is not installed or a deleted input file.
 - **Your own pools stay yours.** `follow` waits for work that you submitted, but adds
@@ -289,7 +293,9 @@ that on with `loginctl enable-linger`. If your site does not allow it, ask the a
   exit `2`. If you only reached a limit on your jobs, it closes its own idle jobs and tries again,
   as long as a job that it needs still works and for ten minutes after that.
 - **After `praxic cancel POOL`** the follower stops too. If you start it again, it continues. If the
-  pool is one that you submitted, it stops only if it needs work that this pool did not finish.
+  pool is one that you submitted, it stops only if the next plan would start
+  the unfinished work again. A step that can use another command's result
+  can still go ahead with that command.
 
 For a local run, let the service execute
 `sh -c 'praxic collect; praxic run next-10'`, because the first `run` after a crash only

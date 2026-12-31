@@ -750,6 +750,15 @@ Rejected:
 Look at this again if sites do not allow a process on the login node, if the rounds
 of a local `run` waste much time, or when studies can be changed from several hosts.
 
+### Keep each request with the command that failed (2026-12-31)
+
+Record every participating step's limits on the failed command. Reconstructing
+them from blocked steps lost a limit as soon as one reused another result.
+Use the same requests when counting lost allocations. Keep the failed
+command's name so a blocked step can point to its cause even across branches.
+After cancellation only the commands that would start count, since a step
+that shares one starts nothing. Revisit if we keep a history of attempts.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.

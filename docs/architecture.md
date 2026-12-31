@@ -82,20 +82,30 @@ Someone has to plan again after each decision, and workers cannot:
   until its declaration, inputs or resources change. A command that was running when
   its job ended gets three allocations from one process.
 
-Both share two questions, so that they cannot disagree:
+### Which command failed and what still needs it
 
-- **Did it succeed?** `Study._conclude` looks at everything above the targets. A rule
-  that failed far above one, a claim that needs review, something withdrawn or deleted contents that could not
-  be restored make both unsuccessful, and a restarted follower gives the same answer as the first. Without
-  targets only what could have run counts. If not everything is up to date, a last plan that knows of no failures
-  says what still should run. That decides about success, and which failures belong in the report.
-- **Is this work new?** `Study._new_work` plans again until no command is left that is already under way
-  or just failed under another name. `twins.py` is the only place that compares
-  commands without a result, also those of one batch. It reads what a pool works on from its manifests,
-  so the order of declarations and later changes to the graph do not matter. Equal steps can allow
-  different memory and time. Their common command gets the larger of each, and a failure only
-  counts for steps that ask for the same and would get the same inputs. What a cancelled pool of the
-  user left behind is compared in the same way, to see if `follow` still needs it.
+A command can run for several steps. Its recipe and the inputs it actually
+received identify the work. A step can accept that work if its own rules
+allow every difference in inputs. This goes one way. A step that ignores a
+tag can use a strict step's result, but cannot speak for what the strict
+step would run.
+
+- The command gets the largest requested memory and time. Its failure counts
+  under each request that shared it. Keep those requests with the command that
+  failed. A step getting its result elsewhere later changes nothing about
+  that attempt. Lost allocations count the same way. To mark a result as
+  failed, also check that it still points to the run it had at submission.
+  Reuse can clear the mark while the command remains known to have failed.
+- `Study._new_work` holds back steps that can use work in progress or would
+  repeat failed work under the same limits. After a cancellation, compare
+  only the commands the next plan would launch with what the pool left undone.
+- `Study._conclude` checks the final graph. Named results and the steps they
+  chose must be current and readable. Without names, unfinished claims and
+  withdrawals still show in the report, but success asks whether all work
+  that can run is done. Leave out steps nobody chose. When work remains,
+  plan without excluding failures to find even deleted inputs that need
+  restoring. For each blocked step, `follow` reports the command that failed
+  even if it belongs to another branch.
 
 Making deleted contents again is work like any other. If that is not possible now, because the
 command failed or fits no job, `_plan` holds up what would read them (`gone`), while everything that
@@ -312,8 +322,8 @@ in `blocked_by` in place of an error. Reads follow missing inputs through the
 current graph to a matching failure. If a parent failed again, reports
 keep the blocked attempt's batch and give the newer failure's `cause_batch`.
 A twin with all inputs available shared the failed command in its own batch. Logs can move
-from an active pool to its archive. None of this
-participates in planning, freshness or delivery of notices.
+from an active pool to its archive. These records guide retries without changing
+freshness or delivery of notices.
 
 A final Slurm collection checks each apparently missing result with an
 exclusive directory creation at its exact path. This cannot replace a

@@ -57,7 +57,7 @@ class History(DecisionCase):
                                           "(cat {x:path}; echo; echo tagged) > {o}"], outputs=["o"])
         s.claim("ignore", "The tag does not matter")
         s.template("gate", ["sh", "-c", f"echo gate $(cat {{x:path}}) >> {self.log}; while test -e {self.root}/shut; do sleep 0.01; "
-                                        "done; (cat {x:path}; echo; echo gate) > {o}"], outputs=["o"])
+                                        "done; (cat {x:path}; echo; echo gate) > {o}"], inputs={"tag": None}, outputs=["o"])
         s.value("two", 2)
         self.deleted = Counter()  # commands whose results were deleted
         self.exempt = set()  # steps with an input that a claim calls irrelevant
@@ -306,9 +306,19 @@ class Unattended(History, FollowCase):
             if name in s.names():
                 s.restore(name)
         s.value("turn", self.roll.randrange(100, 10**6))
-        for name in ("theirs", "twin"):
-            s.use("gate", name=name, inputs={"x": "turn"}, outputs={"o": f"{name}.out"})
-        pool, what = s.submit("theirs", idle_seconds=30)["pool"], self.roll.choice(["work", "done", "changed"])
+        what = self.roll.choice(["work", "done", "changed", "share"])
+
+        def gate(name, tag):
+            s.use("gate", name=name, inputs={"x": "turn", "tag": tag}, outputs={"o": f"{name}.out"})
+
+        gate("theirs", 1)
+        if what == "share":
+            s.restore("ignore")
+            gate("twin", irrelevant(2, because="ignore", given={}))
+            targets = ("theirs", *targets)
+        else:
+            gate("twin", 1)
+        pool = s.submit("theirs", idle_seconds=30)["pool"]
         collected = self.roll.random() < 0.5
         self.working(pool)
         self.wait_for(lambda: self.started()[f"gate {s.read('turn').decode()}"])
@@ -322,10 +332,12 @@ class Unattended(History, FollowCase):
                 shut.unlink()
                 self.wait_for(lambda: s.collect(pool)[pool]["ran"])
             s.cancel(pool)
-            if what == "work" or collected:
+            if what in ("work", "share") or collected:
                 self.finish(pool)
             if what == "changed":
                 self.copy("twin", "one")
+            if what == "share":
+                gate("theirs", 2)  # Only the strict command would run. Its result also serves twin.
             shut.unlink(missing_ok=True)
 
         with mock.patch.object(Follower, "_launch", then):
@@ -335,6 +347,11 @@ class Unattended(History, FollowCase):
         self.assertEqual(self.state("twin.out") == "current", what != "work", f"seed {self.seed}: {self.history}\n{report}")
         for left in s.status()["pools"]:
             self.finish(left)  # it goes on with other work after such an end, and may be for nobody's targets now
+
+    def test_cancel_before_sharing(self):
+        self.begin(12)
+        self.wait_for_another()
+        self.assertIn("cancelled share it waited for", self.history)
 
     def ask(self, *targets):
         if self.roll.random() < 0.3:
@@ -377,6 +394,81 @@ class Unattended(History, FollowCase):
                 failed |= {f"{pool}/{part.get('directory')}/{n}": f for n, f in part["failed"].items()}
         self.killed += cut
         return {**final, "ran": ran, "failed": failed}
+
+
+class Sharing(FollowCase):
+    """Short histories with one command, so the model knows exactly which attempts and causes to expect."""
+
+    def claims(self, seed):
+        s, roll = self.study, random.Random(seed)
+        s.claim("unused", "The input does not matter")
+        s.ignore("x", because="unused", given={}, template="copy")
+        s.withdraw("unused", "mistake")
+        for action in ["empty", *roll.sample(["use", "override", "remove"], 3)]:
+            if action != "empty":
+                self.copy("a", "one")
+                s.inherit("x", operation="a")
+                if action == "override":
+                    s.depend("x", operation="a")
+                if action == "remove":
+                    s.remove("a", cascade=True)
+            for ask in (s.run, self.follow):
+                with self.subTest(seed=seed, action=action, ask=ask.__name__):
+                    report = ask()
+                    self.assertTrue(report["succeeded"])
+                    used = action == "use"
+                    self.assertEqual((report["current"], list(report["problems"])), (used, [] if used else ["unused"]))
+
+    def attempts(self, seed, restore):
+        s, roll, log = self.study, random.Random(seed), self.root / "calls"
+        limits = roll.sample([10, 20, 30], 2)
+        for limit in limits:
+            s.template(f"job{limit}", ["sh", "-c", f"echo {{x:value}} >> {log}; test {{x:value}} = 2 && "
+                       f"test ! -e {self.root}/broken && echo good > {{o}}"], outputs=["o"], resources={"seconds": limit})
+
+        def use(name, x, limit):
+            s.use(f"job{limit}", name=name, inputs={"x": x}, outputs={"o": f"{name}.out"})
+
+        if restore:
+            for name in ("a", "b"):
+                use(name, 2, limits[0])
+            self.assertTrue(s.run()["succeeded"])
+            s.drop("a.out", "b.out")
+            self.write("broken", "")
+            cause, other = roll.sample(["a", "b"], 2)
+            self.follow(cause)
+            self.copy("consumer", f"{other}.out")
+            probes = [(), (other,), ("consumer",)]
+            expected = ["2", "2"]
+        else:
+            s.claim("ignore", "x does not matter")
+            both_ignore = roll.choice([False, True])
+            use("a", irrelevant(1, because="ignore", given={}) if both_ignore else 1, limits[0])
+            use("b", irrelevant(2, because="ignore", given={}), limits[1])
+            self.follow()
+            use("strict", 2, roll.choice(limits))
+            use("other", 1, limits[1])
+            cause, other = "a", "other"
+            probes = [(), ("b", "strict", other), (other,)]
+            expected = ["1", "2"]
+        for targets in roll.sample(probes, len(probes)):
+            with self.subTest(seed=seed, targets=targets):
+                report = self.follow(*targets)
+                self.assertFalse(report["succeeded"], report)
+                self.assertEqual(list(report["failed"]), [cause], report)
+                self.assertIn(other, report["blocked"], report)
+        self.assertEqual(log.read_text().split(), expected)
+        if not restore and both_ignore:
+            self.assertTrue(self.follow("a")["succeeded"])
+            self.assertNotIn("failures", s.check("a"))
+
+
+# Both limit orders, and a case where even the step that ran later takes another result.
+for seed in (0, 5, 19):
+    setattr(Sharing, f"test_limits_{seed}", lambda self, seed=seed: self.attempts(seed, False))
+for seed in (0, 5):
+    setattr(Sharing, f"test_restore_{seed}", lambda self, seed=seed: self.attempts(seed, True))
+    setattr(Sharing, f"test_claims_{seed}", lambda self, seed=seed: self.claims(seed))
 
 
 # Local 26 and 44 failed when equal steps had unequal limits. Each of the unattended ones found another fault: a cancelled

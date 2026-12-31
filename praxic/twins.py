@@ -47,11 +47,6 @@ def share(task, twins):
                     task["sized_by"] = twin["name"]
 
 
-def asked(task):
-    """The resources that a step asked for itself, also if its command got more."""
-    return task.get("asked") or task["resources"]
-
-
 class Known:
     """Commands that nobody should start again now, under any name.
 
@@ -68,16 +63,15 @@ class Known:
     def fail(self, name, recipe, resources, inputs):
         self.failed.add(name, (recipe, dumps(resources)), inputs)
 
-    def among(self, commands):
+    def among(self, tasks, twins=None):
         """({operation: the one under way that does its work}, {operation: the one that failed})"""
-        tasks, _, same = commands
         waits, fails = {}, {}
-        for task in [*tasks, *({**twin, "name": name} for name, twin in same.items())]:
+        for task in [*tasks, *({**twin, "name": name} for name, twin in (twins or {}).items())]:
             name, ignored = task["name"], frozenset(task["ignored"])
             inputs = _given(name, task)
             if twin := self.under_way.find(task["recipe"], inputs, ignored):
                 waits[name] = twin
-            elif twin := self.failed.find((task["recipe"], dumps(asked(task))), inputs, ignored):
+            elif twin := self.failed.find((task["recipe"], dumps(failures.asked(task))), inputs, ignored):
                 fails[name] = twin
         return waits, fails
 

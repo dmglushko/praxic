@@ -104,6 +104,20 @@ class Answers(FollowCase):
         self.copy("after", "z.out")
         self.refused(failed="z", blocked="after")
 
+    def test_an_idle_study_with_a_claim_for_review_needs_only_one_plan(self):
+        s = self.study
+        self.copy("evidence", "one")
+        s.run()
+        s.judge("review", "Good", evidence=["evidence.out"], who="Ada", reasoning="I checked")
+        s.value("one", 2)
+        s.run("evidence")
+        for ask in (s.run, self.follow):
+            with mock.patch.object(s, "_plan", wraps=s._plan) as plan:
+                report = ask()
+                self.assertEqual((report["succeeded"], report["current"]), (True, False))
+                self.assertEqual(report["problems"]["review"]["state"], "needs review")
+                self.assertEqual(plan.call_count, 1)
+
     def test_without_names_it_also_tells_about_what_no_step_uses(self):
         s = self.study
         self.copy("b", "one")

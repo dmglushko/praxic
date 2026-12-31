@@ -19,8 +19,22 @@ def inputs(task, results):
     return found
 
 
+def asked(task):
+    """The limits the step requested before sharing a command."""
+    return task.get("asked") or task["resources"]
+
+
+def requests(manifest):
+    """Each command represents every request that shared it, even after a step gets a result elsewhere."""
+    found = {name: [asked(task)] for name, task in manifest["tasks"].items()}
+    for twin in manifest["twins"].values():
+        found[twin["of"]].append(asked(twin))
+    return found
+
+
 def update(state, pool, batch, manifest, pending, results, report):
     """Only newly collected commands count. Earlier polls can be in this report too."""
+    limits = requests(manifest) if report["failed"] else {}
     for name in pending:
         task = manifest["tasks"].get(name) or manifest["twins"][name]
         outcome = report["operations"][name]
@@ -39,7 +53,8 @@ def update(state, pool, batch, manifest, pending, results, report):
                     entry["ran"] = inputs(manifest["tasks"][task["of"]], results)
             else:
                 log = result.get("facts", {}).get("log_file")
-                entry.update(error=result["error"], logs=[log] if log else report["logs"][name])
+                entry.update(requests=limits[name], bindings=task.get("bindings"),
+                             error=result["error"], logs=[log] if log else report["logs"][name])
             state.set_failure(name, entry)
 
 
