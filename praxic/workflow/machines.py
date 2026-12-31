@@ -216,6 +216,9 @@ def poll(ref, selected, *, timeout=60, recover=None, check=None):
             queue = observe(adapter, *args)
         else:
             queue = adapter.observe(*args)
+        for name, job in selected.items():
+            if job and queue.conflicts(name, job):
+                queue.disputes.setdefault(name, f"conflicting ownership of job {job} for {name}")
     except Exception as exc:
         queue = Queue()
         queue.error = f"Cannot check {ref['name']} jobs: {exc}"

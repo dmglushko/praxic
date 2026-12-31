@@ -342,10 +342,10 @@ script to recover a job.
 `cancel POOL` first asks workers to stop through the study folder. If
 writing the note fails, Praxic still tries to stop identified jobs through
 the machine. If workers have already stopped, you get a warning to collect.
-If the machine cannot be reached, check and stop its jobs directly. Slurm
-can reuse a job number. If the queue or accounting shows a different name,
-Praxic leaves that job alone, even during a later queue outage. A verified
-worker exit can still finish the slot. Until then, check both names and
+If the machine cannot be reached, check and stop its jobs directly. If
+any adapter reports a different name for a ticket, Praxic leaves that job
+alone until a successful check confirms the original name. A verified
+worker exit can still finish the slot. On Slurm, check both names and
 the owner before using `scancel`. A live job under that number blocks
 `--confirm-ended` even if you changed its name.
 When a machine fails, `collect` without a name collects the other readable

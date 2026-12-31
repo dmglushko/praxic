@@ -229,6 +229,24 @@ class Adapters(SlurmCase):
         self.assertIn(f"bad.py:{line}", str(caught.exception))
         self.assertIn("ValueError: bad format", str(caught.exception))
 
+    def test_library_errors_point_to_the_adapter_and_praxic_errors_stay_plain(self):
+        path = self.installed / "bad.py"
+        source = "import json\nfrom praxic import Error\n" + DELAYED.replace("queue = Queue()", "self.read()") + '''
+    def read(self):
+        if not (home / "listing").exists():
+            raise Error("No listing")
+        json.loads("broken")
+'''
+        path.write_text(source)
+        pool = self.study.submit("o0", machine="bad")["pool"]
+        line = source[:source.index("json.loads")].count("\n") + 1
+        with self.assertRaises(Error) as caught:
+            self.study.collect(pool)
+        self.assertIn(f"{path}:{line}: JSONDecodeError", str(caught.exception))
+        self.listing.unlink()
+        with self.assertRaisesRegex(Error, "Cannot check bad jobs: No listing"):
+            self.study.collect(pool)
+
     def test_a_process_exiting_during_timeout_cleanup_preserves_the_error(self):
         client = adapter_process.Client(self.installed / "delayed.py", {"name": "delayed"})
         with patch.object(subprocess, "Popen") as start, patch.object(os, "killpg", side_effect=ProcessLookupError):
@@ -428,6 +446,30 @@ engine.main()
         pool = self.study.submit("o0")["pool"]
         self.assertIn("conflicting ownership", str(self.study.cancel(pool)["warnings"]))
         self.assertFalse((self.home / "stopped").exists())
+
+    def test_an_installed_machine_remembers_name_conflicts_across_outages(self):
+        source = DELAYED.replace("queue = Queue()", """queue = Queue()
+        queue.cancel_by_receipt = True
+        if not (home / "listing").exists():
+            queue.error = "offline"
+            return queue""")
+        (self.installed / "site.py").write_text(source)
+        pool = self.study.submit("o0", machine="site")["pool"]
+        self.listing.write_text("other 11 up")
+        self.assertIn("conflicting ownership", str(self.study.collect(pool)[pool]["warnings"]))
+        self.listing.unlink()
+        with self.assertRaisesRegex(Error, "offline.*conflicting ownership"):
+            self.study.cancel(pool)
+        self.assertFalse((self.installed / "stopped").exists())
+
+    def test_an_installed_machine_accepts_worker_signoff_after_a_rename(self):
+        pool = self.study.submit("o0", machine="delayed")["pool"]
+        engine.work(self.study.batches.path(pool), slot=0, cores=1)
+        self.listing.write_text("other 11 up")
+        report = self.study.collect(pool)[pool]
+        self.assertTrue(report["succeeded"])
+        self.assertNotIn("job_outcomes", report)
+        self.assertEqual(self.study.read("o0"), b"result-0\n")
 
     def test_installed_slurm_reports_a_renamed_job_and_preserves_the_reservation(self):
         (self.installed / "site.py").write_text("from praxic.workflow.delftblue import Adapter\n")

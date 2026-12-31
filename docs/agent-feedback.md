@@ -10,6 +10,12 @@ a live job missed on a second check, two ways to forget a conflicting
 name and an addition that skipped an unread warning. Local stand-ins now
 cover those cases and cancellation with an unwritable marker.
 
+The final checker found that stale accounting could undo a name conflict
+during an outage. The implementation agent reproduced this and verified
+that installed adapters now keep conflicts too. An interrupted worker
+check leaves unchecked slots unknown. Library errors point to the call
+in the adapter.
+
 ## Second adapter review, 31 December 2026
 
 Three reviewers each wrote a working adapter from the example alone.

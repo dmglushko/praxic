@@ -112,16 +112,20 @@ def main():
     # Keep one private reply descriptor. Even a command run by the adapter may print.
     with os.fdopen(os.dup(1), "w") as reply:
         os.dup2(2, 1)
+        path, *args = json.load(sys.stdin)
         try:
-            result = _invoke(*json.load(sys.stdin))
+            result = _invoke(path, *args)
             response = json.dumps({"result": result}, allow_nan=False)
         except machines.Rejected as exc:
             response = json.dumps({"rejected": str(exc)})
         except machines.UnconfirmedReply as exc:
             response = json.dumps({"unconfirmed": [exc.message, exc.stdout, exc.program]})
+        except Error as exc:
+            response = json.dumps({"error": str(exc)})
         except BaseException as exc:
-            frame = traceback.extract_tb(exc.__traceback__)[-1]
-            where = exc if isinstance(exc, SyntaxError) else frame
+            frames = traceback.extract_tb(exc.__traceback__)
+            fallback = exc if isinstance(exc, SyntaxError) else frames[-1]
+            where = next((frame for frame in reversed(frames) if frame.filename == path), fallback)
             response = json.dumps({"error": f"{where.filename}:{where.lineno}: {type(exc).__name__}: {exc}"})
         reply.write(response)
 

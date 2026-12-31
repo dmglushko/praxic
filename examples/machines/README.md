@@ -61,8 +61,9 @@ Each call gets a fresh `Adapter` in a new Python process. Keep receipts in
 the service or shared storage. You can import helpers next to your adapter.
 Praxic replaces `PYTHONPATH` to select its own installation. Install other
 dependencies in the Python environment. Only the adapter file is checked
-against its recorded digest. Prints are discarded. Raise an exception to
-report trouble.
+against its recorded digest. Prints are discarded. Raise `praxic.Error` to
+show a message directly. Unexpected errors identify the line in your
+adapter that raised the error or called the failing library.
 The prototype allows 65 seconds for submission and 1.5 seconds per other
 call, including import time. These limits can be too short for a real site.
 

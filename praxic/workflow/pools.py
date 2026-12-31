@@ -246,9 +246,9 @@ class Pool:
                 self.ids.append(job)
                 self.changes["jobs"] = self.ids
                 self.pending = None
-        self.slots = []
         remembered = {"disputes": self.saved["disputes"]} if "disputes" in self.saved else {}
         count = len(self.sizes) or 1
+        self.slots = [Slot("unknown", "not checked")] * count
         if self.owner:
             ended = (self.batch / "ended").exists()
             if not ended:
@@ -273,7 +273,7 @@ class Pool:
                 decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
                                    accounting=self.jobs.get(job), polled=scheduler is not None,
                                    unknown=self.problem or unknown, departed=i in self.departed)
-            self.slots.append(decision)
+            self.slots[i] = decision
             if job and decision.lifetime == "ended":
                 self.jobs.pop(job, None)
                 if terminal:

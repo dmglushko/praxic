@@ -213,9 +213,11 @@ queue snapshot per machine and adapter digest before moving any selected batch.
 An ID on one machine says nothing about another. Submission and recovery
 check other active pools for that ticket on the same machine before saving
 it. The Slurm adapter checks every name reported for an allocation number,
-including during recovery by name. The pool saves conflicts in `outcomes`
-under `disputes` until the name matches again. A conflict rules out
-cancelling by number or using that job's state to release work. A worker
+including during recovery by name. For every adapter the pool saves conflicts
+in `outcomes` under `disputes` until a successful poll confirms the original
+name and ticket. Accounting alone cannot clear a conflict during an outage.
+A conflict rules out cancelling by number or using that job's state to
+release work. A worker
 can still report its own exit. Every check during manual confirmation
 vetoes release on seeing a live job under a saved number. Cancellation
 tries the pool stop marker first and passes the expected request name

@@ -166,7 +166,8 @@ esac""")
         self.study.cancel(pool)
         self.assertFalse((self.home / "stopped").exists())
         self.script("squeue", "exit 1")
-        for reply in ("exit 1", f"echo '52_1|praxic-{pool}|COMPLETED'"):
+        for reply in ("exit 1", f"echo '52_1|praxic-{pool}|COMPLETED'",
+                      f"echo '52|praxic-{pool}|COMPLETED'", f"echo '52|praxic-{pool}|RUNNING'"):
             self.script("sacct", reply)
             with self.assertRaisesRegex(Error, "other"):
                 self.study.cancel(pool)
@@ -201,6 +202,19 @@ esac""")
             report = self.study.cancel(pool)
         self.assertEqual((self.home / "stopped").read_text(), "52\n")
         self.assertIn("read-only", str(report["warnings"]))
+
+    def test_interrupted_worker_check_during_cancel_does_not_report_an_end(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo 52 RUNNING")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        with mock.patch("praxic.workflow.pools.Pool._processes", side_effect=OSError("read failed")):
+            warnings = str(self.study.cancel(pool)["warnings"])
+        self.assertIn("read failed", warnings)
+        self.assertIn("Worker status unknown", warnings)
+        self.assertNotIn("has ended", warnings)
+        self.assertEqual((self.home / "stopped").read_text(), "52\n")
 
     def test_failure_to_close_one_slot_cannot_prevent_stopping_another(self):
         self.commands("echo ok > {o}", 1)

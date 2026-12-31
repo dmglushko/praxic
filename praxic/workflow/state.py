@@ -142,7 +142,7 @@ class State:
         current = {}
         for name, job in machines.requests(batch, record.jobs or ()).items():
             seen = job in queue.live or job in queue.accounting or job in queue.outcomes
-            if name in previous and not (seen and queue.names.get(name) == {job}):
+            if name in previous and (queue.error or not seen or queue.names.get(name) != {job}):
                 queue.disputes.setdefault(name, previous[name])
             if name in queue.disputes:
                 current[name] = queue.disputes[name]
