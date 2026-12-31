@@ -197,7 +197,8 @@ def _identity(run):
     return digest(dumps([run["recipe"], run["inputs"], run["outputs"], facts, run["finished"]]))
 
 
-def _shape(study, name, *, renamed=lambda name: name, placed=lambda row: row["path"], seen=lambda row: None, latest=None):
+def _shape(study, name, *, renamed=lambda name: name, placed=lambda row: row["path"], seen=lambda row: None,
+           latest=None, prefix=None):
     """What a study declares under this name, in a form that two studies can compare.
 
     ``is`` and ``rules`` are one decision, so they hold all that belongs together. The rules of
@@ -234,6 +235,9 @@ def _shape(study, name, *, renamed=lambda name: name, placed=lambda row: row["pa
         by = op and [_maker(op, renamed), op["does"], ports(op, "inputs"), run and _identity(run)]
         return {**shape, "is": ["claim", row["content"], row["lean"], by], "rules": rules(op["name"]) if op else []}
     if op:
+        if said := row["followed"]:
+            # The same run can have been followed in one study and refused in the other.
+            shape["followed"] = digest(dumps(choices.renamed(said, prefix) if prefix else said))
         return {**shape, "is": ["result", renamed(op["name"]), op["port"]], "run": run and _identity(run)}
     path = row["path"] and placed(row)
     return {**shape, "is": ["file", path, row["content"]], **({"seen": seen(row)} if path else {})}
@@ -304,15 +308,16 @@ class _Copy:
         self.ops = {_maker(op, renamed): op for op in records.ops}  # {name here: operation there}
 
         def shape(name):
-            return _shape(there, name, renamed=renamed, placed=placed, latest=records.failures, seen=lambda row: [
-                Path(row["path"]).name, there.digests.of(there.root / row["path"])] if prefix else None)
+            return _shape(there, name, prefix=prefix, renamed=renamed, placed=placed, latest=records.failures,
+                          seen=lambda row: [Path(row["path"]).name, there.digests.of(there.root / row["path"])]
+                          if prefix else None)
 
         self.theirs = {renamed(n): was for n in (*(op["name"] for op in records.ops), *(r["name"] for r in records.rows))
                        if (was := shape(n))}
         self.brought = here.records.imported() if prefix else {}
         self.base = {name: row["was"] for name, row in self.brought.items()}
         self.mine = {n: was for n in (*here.records.data, *here.records.ops) if (was := _shape(here, n, latest=self.latest))}
-        self.kept, self.released, self.replaced, self.back = set(), {}, [], set()
+        self.kept, self.released, self.replaced, self.back = set(), {}, set(), set()
         self.tagged = {name: {t: set(by) for t, by in tags.items()} for name, tags in here.records.tagged.items() if tags}
         self.kept_tags, self.lost_tags, self.created_tags = set(), {}, []
 
@@ -360,7 +365,7 @@ class _Copy:
         """Replace the prefix. A part leaves out some names that an earlier import brought."""
         here, prefix = self.here, self.prefix + "/"
         self.removed = {n for n in self.mine.keys() - self.theirs.keys() if self._would_remove(n)}
-        fields = ("about", "withdrawn", "run", "failure")
+        fields = ("about", "withdrawn", "run", "followed", "failure")
         for name in self.mine.keys() & self.theirs.keys():
             mine, theirs = self.mine[name], self.theirs[name]
             if (not _same(mine, theirs) or any(mine.get(k) != theirs.get(k) for k in fields)
@@ -762,16 +767,25 @@ class _Copy:
             if run is None or fits and not (is_new and self._fits(name, run)):
                 self.kept.add(name)
             else:
-                self.replaced.append(name)
+                self.replaced.add(name)
                 here.bind(name, run, because)
 
         for name in self.take:
-            if name in self.source and self.theirs[name]["is"][0] == "result" and name not in self.kept:
-                said = self.source[name]["followed"]
-                followed = choices.renamed(said, self.prefix) if self.prefix else said
-                if self.discard_changes and name in self.mine and records.data[name]["followed"] != followed:
-                    self.replaced_here.add(name)
-                records.put_data(name, followed=followed)
+            theirs = self.theirs[name]
+            if theirs["is"][0] != "result" or name in ran_here and name not in self.replaced:
+                continue
+            mine, base = self.mine.get(name, {}), self.base.get(name, {})
+            # Older imports remembered only the run. With no evidence of a change
+            # to the choice there, keep the steps declared here for that same run.
+            before = base.get("followed", theirs.get("followed"))
+            if (not self.discard_changes and mine and base
+                    and mine.get("followed") not in (before, theirs.get("followed"))):
+                if mine.get("run") == theirs["run"] == base.get("run") and theirs.get("followed") == before:
+                    self.kept.add(name)
+                    continue
+                self.replaced.add(name)
+            said = self.source[name]["followed"]
+            records.put_data(name, followed=choices.renamed(said, self.prefix) if self.prefix else said)
 
     def _brought_run(self, op, port):
         """The run that the last import brought for this output, whatever the result was called then."""

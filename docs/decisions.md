@@ -869,6 +869,9 @@ The following choices describe ordinary imports unless stated otherwise.
 We first told imported results from local ones by the label on their run. That was wrong for operations
 without a run, for failures, and for local work in a study that had itself been
 taken out of another. We rejected letting the newer side win, because it silently drops a judgment.
+On 31 December 2026 we found that comparing runs alone can undo a decision followed
+only here. Compare what each study made of the choice too, so importing the
+same study again keeps those steps.
 
 We rejected `import --only RESULT`, because a part does the same and also serves a
 reviewer. We rejected a separate review format or an archive with a manifest, because every

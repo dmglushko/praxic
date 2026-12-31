@@ -2,6 +2,11 @@
 
 ## Integration checks, 31 December 2026
 
+An import reviewer found that importing the same study reset a decision
+followed only here. The implementation agent reproduced it with a template
+available only here and checked both keeping the steps and replacing them
+after a change there.
+
 A reviewer found that an unrelated waiting pool could make a retry skip
 selected work or start excluded work after reuse. The implementation agent
 compared every state word across retries for `run`, `submit` and `add`.

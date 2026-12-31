@@ -88,17 +88,48 @@ class DiscardChanges(Refinement, PartCase):
         self.assertEqual(mine.tags(), tags)
         self.assertEqual(report["removed"], [])
 
-    def test_the_same_decision_followed_only_here_is_replaced(self):
+    def follow_only_here(self, *, needs_input=False):
         s, mine = self.study, self.mine
         s.template("pick", "cp {x:path} {next}", outputs=["next"], chooses="next")
-        s.value("steps", [{"use": "copy", "name": "step", "values": {"x": 1}, "outputs": {"o": "out"}}])
+        source = {"inputs": {"x": "input"}} if needs_input else {"values": {"x": 1}}
+        s.value("steps", [{"use": "copy", "name": "step", **source, "outputs": {"o": "out"}}])
         s.use("pick", name="decide", inputs={"x": "steps"}, outputs={"next": "decision"})
         s.run()
         self.assertEqual(self.state("decision"), "not followed")
         self.bring()
         self.copy(mine, "up/copy")
+        if needs_input:
+            mine.value("up/input", 1)
         mine.run("up/decision")
         self.assertEqual(mine.show("up/decision")["state"], "current")
+
+    def test_an_ordinary_import_keeps_the_local_following_until_the_decision_changes(self):
+        self.follow_only_here()
+        for _ in range(2):
+            report = self.bring()
+            self.assertEqual(self.mine.show("up/decision")["state"], "current")
+            self.assertIn("up/decision", report["kept_from_here"])
+            self.assertEqual(report["replaced_results"], [])
+        self.study.value("steps", [])
+        self.study.run("decision")
+        report = self.bring()
+        self.assertEqual(report["replaced_results"], ["up/decision"])
+        self.assertEqual(self.mine.show("up/decision")["chose"], [])
+        self.assertEqual(self.bring()["replaced_results"], [])
+
+    def test_their_following_can_change_without_a_new_run(self):
+        self.follow_only_here(needs_input=True)
+        self.copy(self.study)
+        report = self.study.run("decision")
+        self.assertEqual(report["ran"], [])
+        self.assertIn("input", report["not_followed"]["decide"])
+        self.assertEqual(self.bring()["replaced_results"], ["up/decision"])
+        self.assertEqual(self.mine.show("up/decision")["state"], "not followed")
+        self.assertEqual(self.bring()["replaced_results"], [])
+
+    def test_the_same_decision_followed_only_here_is_replaced(self):
+        self.follow_only_here()
+        mine = self.mine
         report = self.bring(discard_changes=True)
         self.assertEqual(mine.show("up/decision")["state"], "not followed")
         self.assertEqual(report["replaced"], ["up/decision"])

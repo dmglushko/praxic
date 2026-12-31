@@ -1085,6 +1085,10 @@ runs that can be reused. Import again to propagate changes and withdrawals. You 
 - If you ran an imported operation yourself, your result stays while it is up to date, unless
   theirs changed since the last import and is up to date too. This is not about which run is later. If theirs
   replaces yours, it is listed under `replaced_results`.
+- If only your study could follow a decision, importing the same study again
+  keeps your steps and lists the decision under `kept_from_here`. If their run
+  or what they made of it changes, the report names the decision under
+  `replaced_results` when their choice replaces yours.
 - If a note changed on both sides, yours stays and is listed under `kept_from_here`.
 - `released` lists results that lost the operation behind them, because it no longer
   makes them there. If it got another name there, the old one is removed here, unless you still use it.
