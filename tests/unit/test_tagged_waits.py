@@ -4,10 +4,11 @@ from unittest import mock
 
 from praxic import Error, cli, text
 from praxic.workflow import engine
+from tests.unit.test_access import AccessCase
 from tests.workflow.unit.test_waits import Base
 
 
-class TaggedWaits(Base):
+class TaggedWaits(AccessCase, Base):
     def setUp(self):
         super().setUp()
         s = self.study
@@ -57,6 +58,49 @@ class TaggedWaits(Base):
         self.assertEqual((report["operations"], report["elsewhere"]), (["make-other"], {"make-mesh": a}))
         self.assertIn(f"make-mesh: {a}", text.render("add", report))
         self.assertEqual(s.add(a, select="first")["state"], "already queued")
+
+    def test_preview_when_other_batches_have_all_the_work(self):
+        s = self.study
+        held = {"make-mesh": s.submit("mesh")["pool"]}
+        for condition in ("queued", "awaiting-input"):
+            with self.subTest(condition=condition):
+                if condition == "awaiting-input":
+                    held["make-solve"] = s.submit("solve")["pool"]
+                report = self.report("submit", "--dry-run", "--select", condition)
+                self.assertEqual((report["run"], report["requests"]), ([], []))
+                self.assertFalse(report.get("work_files"))
+                self.assertEqual(report["elsewhere"], held)
+                self.assertIn("still working on", str(report["warnings"]))
+                with self.assertRaisesRegex(Error, "still working on"):
+                    s.submit(select=condition)
+
+    def test_trace_keeps_hidden_work_that_still_needs_an_input(self):
+        s = self.study
+        mesh = s.submit("mesh")["pool"]
+        s.submit("solve", "plot")
+        s.tag("old", "size", "solve", hide=True)
+        full = self.report("trace", "plot")
+        short = self.report("trace", "plot", "--exclude-hidden")
+        self.assertIn("solve", full["steps"])
+        self.assertNotIn("hidden", full)
+        self.assertEqual(short["steps"]["solve"], full["steps"]["solve"])
+        self.assertEqual(short["hidden"]["included"]["solve"]["state"], "not run, awaiting input")
+        self.assertEqual(short["hidden"]["states"], {"current": 1})
+        self.assertEqual(short["pending"], full["pending"])
+        self.assertIn(mesh, full["pending"]["waiting"])
+
+    def test_trace_reports_the_same_wait_for_a_result_and_its_hidden_input(self):
+        s = self.study
+        mesh = s.submit("mesh")["pool"]
+        s.submit("solve", "plot")
+        s.tag("old", "solve", hide=True)
+        before = s.batches.progress()
+        self.work(mesh)
+        # The mesh arrives while we read the trace. Both steps waited for it together.
+        with mock.patch.object(s.batches, "progress", side_effect=[before, s.batches.progress()]):
+            report = s.trace("plot", exclude_hidden=True)
+        self.assertIn("awaiting input", report["hidden"]["included"]["solve"]["state"])
+        self.assertIn(mesh, report["pending"]["waiting"])
 
     def test_a_chosen_repeat_is_built_on(self):
         s = self.study

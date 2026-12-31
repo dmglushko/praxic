@@ -66,6 +66,20 @@ class Waits(Base):
         self.cancelled(a, "1")
         self.assertLess(self.soon(b), 8)
 
+    def test_cancel_names_the_wait_even_if_the_worker_gives_up_at_once(self):
+        s = self.study
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        self.script("scancel", "true")
+        cancel = engine.cancel
+
+        def immediate(batch):
+            cancel(batch)
+            self.gone("1", state="CANCELLED")
+            self.assertIn("was cancelled", self.settle(b)["data mesh"]["error"])
+
+        with mock.patch.object(engine, "cancel", immediate):
+            self.assertIn(f"make-mesh for batch {b}", str(s.cancel(a)["warnings"]))
+
     def test_many_lost_inputs_are_given_up_together(self):
         s = self.study
         names = [f"m{i}" for i in range(20)]

@@ -685,6 +685,9 @@ class Batches:
             pass  # Stop what we know about. The report says what is unclear.
         if not view.running:
             raise Error(f"Pool {name} has ended. Run praxic collect {name}")
+        # A worker can close its wait as soon as it sees the cancellation.
+        others = {f"{at['operation']} for batch {waiting}" for pool, waiting, log in self._waiting() if pool != name
+                  for at in log.open.values() if at.get("pool") == name}
         if batch.exists():
             engine.cancel(batch)  # Workers also look for this themselves.
         if view.submitting:
@@ -696,9 +699,7 @@ class Batches:
             except Error as exc:
                 raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
         report = {"cancelled": name}
-        others = {f"{at['operation']} for batch {waiting}" for pool, waiting, log in self._waiting() if pool != name
-                  for at in log.open.values() if at.get("pool") == name}
-        dependents = others and f"Other batches still wait for {', '.join(sorted(others))}"
+        dependents = others and f"Other batches were waiting for {', '.join(sorted(others))}"
         if warnings := [w for w in (damage, view.unknown, dependents, self._unread_warning({name})) if w]:
             report["warnings"] = warnings
         return report

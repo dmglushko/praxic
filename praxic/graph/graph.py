@@ -913,10 +913,11 @@ class Graph:
         if select is not None or name is None:
             return self._each(name, select, include_hidden, functools.partial(self.trace, **options))
         results = self._results(name)
+        full = _links or Links(self)
         if len(results) > 1:
-            return {"operation": name, "results": [self.trace(n, **options) for n in results]}
+            return {"operation": name, "results": [self.trace(n, _links=full, **options) for n in results]}
         name = results[0]
-        links = Links(self, shallow=True) if levels is not None else _links or Links(self)
+        links = Links(self, shallow=True) if levels is not None else full
         state = self.states([name], levels=levels, links=links)[name]["state"]
         level, seen, steps = [name], {name}, {}
         assumptions, stopped, depth = [], [], 0
@@ -956,7 +957,7 @@ class Graph:
             "environment_not_declared": self._trace_environment(steps, links),
         }
         # A depth limit takes what lies above as current. That is not good enough to leave it out.
-        return self._shorten(report, Links(self) if levels is not None else links) if exclude_hidden else report
+        return self._shorten(report, full) if exclude_hidden else report
 
     def _shorten(self, report, links):
         """Leave out of a trace what a tag hides, but no doubt and nothing that lies behind it."""

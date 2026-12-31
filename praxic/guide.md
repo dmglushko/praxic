@@ -270,8 +270,10 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
   for a new plot, and `hidden.included` names what it touched.
 - Hidden work in a pool goes on and gets corrected inputs like any other. Its state then says
   `awaiting input`. `awaits`, `elsewhere`, `feeds` and `unreached` name it in any case.
-- With a condition or without names, `submit` and `add` leave chosen work that another batch has with that
-  batch, under `elsewhere`. If you name such work beside other work that does not need it, they refuse.
+- With a condition or without names, `submit` and `add` list work that other batches already have
+  under `elsewhere`. Both refuse if you explicitly name such work alongside unrelated new work.
+  If every operation is already queued, `submit --dry-run` shows the batches under `elsewhere`
+  and leaves `run` empty. A real submission refuses if all the work is still queued.
 - `remove` refuses to take hidden data along that you did not ask for.
 - `save --check` also compares files of hidden results that are in the folder.
   `not_checked` lists those without a file, since a plain `save` does not write them.
@@ -289,7 +291,8 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
   - `hidden` counts what is gone, and each step says how many of its own inputs are (`left_out`).
   - What lies behind a hidden step stays. `through_hidden` names the next data that are shown.
   - Hidden data that are stale or whose last attempt failed stay, with their state in
-    `hidden.included`. So do those with a claim that does not count, and those where `--levels` stopped.
+    `hidden.included`. A hidden step still waiting for its first result can say `not run, awaiting input`.
+    Steps with a claim that does not count and those where `--levels` stopped also stay.
   - The state of the result, inputs that a claim stands in for, and programs that were not
     declared are the same as in the full trace. The last two can name hidden data.
   - For assumptions alone, use `list -s 'assumed and not hidden'`.
@@ -420,7 +423,8 @@ and resubmit unfinished targets.
   uncertain submission. With targets, only problems those targets depend on
   stop them. Others give a warning until you `collect` them.
 - `praxic cancel BATCH` stops local or Slurm work, also when Praxic cannot tell
-  what every worker is doing. Poll until the batch ends. Finished results are kept.
+  what every worker is doing. It warns which other batches were waiting for its results.
+  Poll until the batch ends. Finished results are kept.
 - A damaged result file is reported as a failure and stays in the archive.
   Close and collect the pool, then rerun that operation.
 - Compute nodes need the same shared path. **Change a study from one host at

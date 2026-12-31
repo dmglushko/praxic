@@ -812,7 +812,7 @@ class Study(Graph):
             if op["name"] in held:
                 asked[op["name"]] = {"recipe": recipe, "inputs": counted, "ignored": sorted(ignored),
                                      "wanted": wanted, "fresh": op["name"] in plan["fresh"],
-                                     "data": op["inputs"], "makers": makers,
+                                     "data": op["inputs"], "makers": makers, "batch": held[op["name"]][1],
                                      "sources": {k: links.maker(k) and links.maker(k)["name"] for k in op["inputs"].values()}}
                 continue
             makes.update(dict.fromkeys(op["outputs"].values(), op["name"]))
@@ -1085,6 +1085,10 @@ class Study(Graph):
                 try:
                     commands = self.batches.join(commands, named=bool(targets))
                 except Error as exc:
+                    if not commands.order:
+                        report["elsewhere"] = {name: task["batch"] for name, task in commands.asked.items()}
+                        report["run"] = []
+                        del report["work_files"]
                     report.setdefault("warnings", []).append(f"Cannot preview this before collection. {exc}")
                     return self._about(report, aim, plan)
                 self._say_waits(report, commands)
@@ -1534,10 +1538,11 @@ class Study(Graph):
         return states
 
     def trace(self, name=None, *, levels=None, select=None, include_hidden=False, exclude_hidden=False, _links=None):
+        links = _links or Links(self)
         report = super().trace(name, levels=levels, select=select, include_hidden=include_hidden,
-                               exclude_hidden=exclude_hidden, _links=_links)
+                               exclude_hidden=exclude_hidden, _links=links)
         if (data := report.get("data")) and (op := self.producer(data)):
-            self._show_work(report, op, [data], _links)
+            self._show_work(report, op, [data], links)
         return report
 
     @report_read_errors
