@@ -1,81 +1,145 @@
 """Check on two or more real machines what Praxic needs from a shared filesystem.
 
 The other tests simulate machines on one computer. They cannot show how a network
-filesystem behaves between nodes. Run this from a checkout of Praxic, in a new directory
-on the filesystem that will hold your studies, once per node and at about the same time.
-With Slurm:
+filesystem behaves between nodes. Run this from a checkout of Praxic, once per node and at about
+the same time, as one user. The directory must be new or empty, on the filesystem that will hold
+your studies. With Slurm:
 
     srun -N2 --ntasks-per-node=1 python3 -B -m tests.two_nodes /shared/new-directory
 
-Without Slurm, start this on every machine, with numbers from 0. The machines can also
-belong to two different users. Then add --any-user, which lets everybody write there:
+Without Slurm, start this on every machine, with numbers from 0:
 
     python3 -B -m tests.two_nodes /shared/new-directory --rank 0 --of 2
 
-It takes a few minutes and writes only into that directory. It submits nothing: the check of
-jobs puts its own small replacements for the Slurm commands into that directory and uses
-no others. Exit codes: 0 if everything held, 1 if something failed, 2 if a check
-was no real race, because one machine always won. The checks are:
+It takes a few minutes, writes only into that directory, and in the end says how to delete it. It
+submits nothing: small replacements for the Slurm commands are the only ones that it can find.
+Exit codes: 0 if everything held, 1 if something failed, 2 if in some check the machines hardly met,
+so it showed nothing. The checks are:
 
  1. links     Of all machines that link the same name, exactly one succeeds. Praxic relies on this.
               All of them looked for the name before, so they may remember that it was free.
  2. folders   A link into another folder is a second name of the same file, and no symbolic link.
  3. locks     Whether file locks work between machines. Only for information, Praxic does not need them.
- 4. edits     No change of any machine is lost, and nobody ever reads half of a change.
- 5. late      Two writers that are suspended in the middle of a change cannot undo what others did since.
- 6. killed    A writer that is killed right after its link has saved its whole change, or before it nothing.
- 7. reader    A study that stays open can be read all the time while others change it and clean up.
- 8. claim     Only one machine at a time changes pools, also right after another one gave them back.
- 9. run       Two machines that run the same command at once run it once. A dropped result comes back elsewhere.
-10. jobs      A pool that one machine submits can be extended and collected by another one.
-11. take-over After a person confirmed that a machine is lost, others go on, and it can do nothing when it wakes.
-12. delay     How long a change takes to show up elsewhere. Only a measurement.
+ 4. upgrade   Machines that make the first change to an older study at once all keep their change.
+ 5. edits     No change of any machine is lost, and nobody ever reads half of a change.
+ 6. late      Two writers that are suspended in the middle of a change cannot undo what others did since.
+ 7. killed    A writer that is killed right after its link has saved its whole change, or before it nothing.
+ 8. reader    A study that stays open can be read all the time while others change it and clean up.
+ 9. open      Cleaning up works while machines still read the deleted copy. They get its bytes or an error.
+10. claim     Only one machine at a time changes pools, also right after another one gave them back.
+11. run       Two machines that run the same command at once run it once. A dropped result comes back elsewhere.
+12. submit    Two machines that submit the same work at once start one job.
+13. jobs      A pool that one machine submits can be extended and collected by another one.
+14. take-over After a person confirmed that a machine is lost, others go on, and it can do nothing when it wakes.
+15. deletion  The same for a machine that was not lost, but in the middle of deleting. Nothing is deleted then.
+16. delay     How long a change takes to show up elsewhere. Only a measurement.
 """
 
 import argparse
+import ctypes
+import errno
 import fcntl
 import json
 import os
 import platform
+import random
+import select
+import shlex
 import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from unittest import mock
 
 import praxic
 from praxic import machine
 from praxic.graph.changes import Changes
+from praxic.store import digest
 from praxic.workflow import batches
+from tests.helpers import downgrade
 from tests.machines import on
 
-WAIT = 600
+WAIT = 600  # seconds, for the others or for anything that is repeated until it succeeds
+REPEAT = "Nothing of this change was saved"
 SOURCE = Path(__file__).resolve().parents[1]
-SLURM = {
-    "sbatch": """n=$(($(ls {jobs}/*.script 2>/dev/null | wc -l) + 1))
-for script; do :; done
-echo "$script" > {jobs}/$n.script
-(sh "$script" > {jobs}/$n.log 2>&1; echo done > {jobs}/$n.done) > /dev/null 2>&1 < /dev/null &
-echo $n""",
-    "squeue": """cd {jobs}
-for f in *.script; do [ -e "$f" ] && [ ! -e "${{f%.script}}.done" ] && echo "${{f%.script}} RUNNING"; done
-true""",
-    "sacct": """cd {jobs}
-for f in *.done; do [ -e "$f" ] && echo "${{f%.done}}|job|COMPLETED"; done
-true""",
-    "scancel": "exit 1", "srun": "exit 1", "scontrol": "echo 'ClusterName = only-a-test'",
-}
+# Pretends to be every Slurm command. A job is a process on the machine that submitted it.
+SLURM = """#!{python} -IS
+import os, subprocess, sys
+name, jobs, first = os.path.basename(sys.argv[0]), {jobs!r}, {first}
+if name == "scontrol":
+    print("ClusterName = only-a-test")
+elif name == "sbatch":
+    number = first + sum(first <= int(job) < first + 10**6 for job in os.listdir(jobs))
+    os.mkdir(os.path.join(jobs, str(number)))
+    done = os.path.join(jobs, str(number), "done")
+    subprocess.Popen(["sh", "-c", 'sh "$0" > "$1/log" 2>&1; echo > "$1/done"', sys.argv[-1], os.path.dirname(done)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(number)
+elif name in ("squeue", "sacct"):
+    for job in os.listdir(jobs):
+        if os.path.exists(os.path.join(jobs, job, "done")) == (name == "sacct"):
+            print(job + ("|job|COMPLETED" if name == "sacct" else " RUNNING"))
+else:
+    sys.exit(name + " is not available in this test")
+"""
+COMMANDS = "sbatch", "squeue", "sacct", "scancel", "scontrol", "srun", "salloc", "sinfo", "sacctmgr"
+NEEDED = "sh", "sleep"  # besides Python, everything that this test runs
 
 
 class Node:
     def __init__(self, directory, rank, of, simulate):
         self.directory, self.rank, self.of, self.simulate = directory, rank, of, simulate
-        self.failed, self.unclear = [], []
+        self.failed, self.unclear, self.children = [], [], []
+        self.locking = False  # whether lockf works between machines
+        self.go = directory / "go"  # what pretended jobs wait for
+
+    def prepare(self):
+        """See only our own commands from now on, and keep everything in the directory."""
+        tools, temporary, jobs = (self.directory / name for name in (f"tools-{self.rank}", f"temporary-{self.rank}", "jobs"))
+        found = {name: shutil.which(name) for name in NEEDED}
+        for folder in (tools, temporary):
+            folder.mkdir()
+        jobs.mkdir(exist_ok=True)
+        for name, path in found.items():
+            (tools / name).symlink_to(path)
+        for name in COMMANDS:
+            (tools / name).write_text(SLURM.format(python=sys.executable, jobs=str(jobs), first=(self.rank + 1) * 10**6))
+            (tools / name).chmod(0o755)
+        for name in [name for name in os.environ if name.startswith(("SLURM", "SBATCH", "SRUN", "SQUEUE", "SACCT"))]:
+            del os.environ[name]  # Nothing here belongs to the job in which this runs.
+        os.environ.update(PATH=str(tools), TMPDIR=str(temporary), PYTHONDONTWRITEBYTECODE="1")
+        tempfile.tempdir = str(temporary)
+
+    def end(self):
+        """Leave no process behind, whatever happened."""
+        for process in self.children:
+            process.kill()  # This also ends a suspended one.
+            process.communicate()
+        with suppress(OSError):
+            self.go.touch()
+            self.tell("stopped")
+
+    def tries(self, check):
+        """For a loop that has to come to its end."""
+        deadline = time.monotonic() + WAIT
+        while time.monotonic() < deadline:
+            yield
+        raise SystemExit(f"{check}: this did not succeed in {WAIT} s")
+
+    def met(self, check, mine):
+        """``mine`` are the turns that this machine got. If they hardly alternate, there was no race."""
+        turns = sorted((turn, rank) for rank, own in enumerate(self.together(f"{check}-turns", mine)) for turn in own)
+        changes = sum(a[1] != b[1] for a, b in zip(turns, turns[1:]))
+        if changes < len(turns) // 10:
+            self.unclear.append(f"{check}: the machines took turns only {changes} times in {len(turns)}, so they hardly "
+                                "met. Use more --rounds")
+        return f"took turns {changes} times"
 
     def tell(self, what, value=None):
         """Leave a file for the others. They see it as a whole or not at all."""
@@ -91,6 +155,8 @@ class Node:
                 return json.loads(path.read_bytes())
             except FileNotFoundError:
                 machine.look_again(self.directory)
+                if (self.directory / f"stopped-{rank}").exists() and not path.exists():
+                    raise SystemExit(f"Machine {rank} stopped before it said {what}. See what it printed") from None
                 time.sleep(0.01)
             except OSError:
                 time.sleep(0.01)
@@ -112,7 +178,11 @@ class Node:
         code = f"import tests.two_nodes as t; t.child({act!r}, {str(self.directory / 'study')!r}, {name!r})"
         process = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=SOURCE, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        process.stdout.readline()
+        self.children.append(process)
+        if not select.select([process.stdout], [], [], WAIT)[0]:
+            raise SystemExit(f"A process that should {act} did not get there in {WAIT} s")
+        if not process.stdout.readline() and not act.startswith("die"):
+            raise SystemExit(f"A process that should {act} failed: {process.communicate()[1][-1500:]}")
         return process
 
     def after(self, process, check, message):
@@ -182,14 +252,61 @@ class Node:
                         except OSError as exc:
                             found[name] = str(exc)
                         if self.rank:
-                            lock(file, fcntl.LOCK_UN)
+                            with suppress(OSError):
+                                lock(file, fcntl.LOCK_UN)
                     self.together(f"locks-{name}-{turn}")
                 if self.rank == 0:
-                    lock(file, fcntl.LOCK_UN)
+                    with suppress(OSError):
+                        lock(file, fcntl.LOCK_UN)
         said = self.together("locks-done", found)
-        return "; ".join(f"{name}: " + ("works between machines" if (said[0][name], said[1][name]) == ("granted", "busy")
-                                        else f"the first got '{said[0][name]}', the second '{said[1][name]}'")
+        works = {name: (said[0][name], said[1][name]) == ("granted", "busy") for name in found}
+        self.locking = works["lockf"]
+        return "; ".join(f"{name}: " + ("works between machines" if works[name] else
+                                        f"the first got '{said[0][name]}', the second '{said[1][name]}'")
                          for name in found) + " (not needed)"
+
+    def upgrade(self, rounds):
+        """Everyone makes the first change to the same older study."""
+        add, asked = Changes.add_base, []
+
+        def counted(files, *args):
+            """Wait a moment for the others, so that all try this at once."""
+            name = files.home.parent.name
+            asked.append(name)
+            self.tell(f"{name}-asked")
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end and not all((self.directory / f"{name}-asked-{r}").exists() for r in range(self.of)):
+                machine.look_again(self.directory)
+                time.sleep(0.001)
+            return add(files, *args)
+
+        for n in range(rounds):
+            root = self.directory / f"older-{n}"
+            if self.rank == 0:
+                with praxic.open_study(root, create=True) as study:
+                    study.value("count", 0)
+                    downgrade(study, 11)
+            self.together(f"upgrade-{n}")
+            with praxic.open_study(root) as study, mock.patch.object(Changes, "add_base", counted):
+                self.expect("upgrade", study.records.version == 11, "this was no older study")
+                self.together(f"upgrade-{n}-open")
+                for _ in self.tries("upgrade"):
+                    try:
+                        with study.edit():
+                            study.value("count", int(study.read("count")) + 1)
+                        break
+                    except praxic.Error as exc:
+                        self.expect("upgrade", REPEAT in str(exc), str(exc))
+            self.together(f"upgrade-{n}-done")
+            with praxic.open_study(root) as study:
+                count = int(study.read("count"))
+                self.expect("upgrade", count == self.of, f"{self.of} machines counted to {count}")
+        asked = self.together("upgrade-asked", asked)
+        raced = sum(all(f"older-{n}" in names for names in asked) for n in range(rounds))
+        if not raced and not self.locking:
+            self.unclear.append("upgrade: the machines never upgraded a study at the same time. Use more --rounds")
+        return (f"{rounds} studies, {raced} of them upgraded by all machines at the same time"
+                + (". The file locks here let only one do that" if self.locking else ""))
 
     def edits(self, study, count):
         """Everyone adds names, and moves two values together."""
@@ -198,10 +315,35 @@ class Node:
                 study.value("left", 0)
                 study.value("right", 0)
         self.together("edits-start")
-        refused = seen = 0
+        add, slower = Changes.add, []
+
+        def counted(files, number, *args, **options):
+            saved, problem = add(files, number, *args, **options)
+            if not saved:
+                slower.append(number)
+            return saved, problem
+
+        with mock.patch.object(Changes, "add", counted):
+            turns = self._edits(study, count)
+        slower = self.together("edits-done", len(slower))
+        with praxic.open_study(study.root) as fresh:
+            names = set(fresh.names())
+            lost = [f"{r}-{n}" for r in range(self.of) for n in range(count) if f"value-{r}-{n}" not in names]
+            total = int(fresh.read("left")), int(fresh.read("right"))
+        self.expect("edits", not lost, f"lost {lost}")
+        self.expect("edits", total == (self.of * count,) * 2, f"counted to {total}, not {self.of * count}")
+        if not any(slower):
+            self.unclear.append("edits: no machine ever tried to use a number that another one had just taken. "
+                                "Use more --rounds")
+        return (f"{self.of} machines, {count} changes of each kind, {self.met('edits', turns)}, "
+                f"another one was faster {slower} times")
+
+    def _edits(self, study, count):
+        seen, turns = 0, []
         for n in range(count):
+            time.sleep(0.02 * random.random())
             study.value(f"value-{self.rank}-{n}", n)
-            while True:
+            for _ in self.tries("edits"):
                 try:
                     with study.edit():
                         both = int(study.read("left")), int(study.read("right"))
@@ -209,18 +351,11 @@ class Node:
                         study.value("right", both[1] + 1)
                     break
                 except praxic.Error as exc:
-                    self.expect("edits", "Nothing of this change was saved" in str(exc), str(exc))
-                    refused += 1
+                    self.expect("edits", REPEAT in str(exc), str(exc))
             self.expect("edits", both[0] == both[1] and both[0] >= seen, f"read {both} after {seen}")
             seen = both[0]
-        refusals = self.together("edits-done", refused)
-        with praxic.open_study(study.root) as fresh:
-            names = set(fresh.names())
-            lost = [f"{r}-{n}" for r in range(self.of) for n in range(count) if f"value-{r}-{n}" not in names]
-            total = int(fresh.read("left")), int(fresh.read("right"))
-        self.expect("edits", not lost, f"lost {lost}")
-        self.expect("edits", total == (self.of * count,) * 2, f"counted to {total}, not {self.of * count}")
-        return f"{self.of} machines, {count} changes of each kind, refused and repeated {refusals}"
+            turns.append(seen)
+        return turns
 
     def late(self, study, changes):
         """Machines 0 and 1 each stop a writer right before its change gets its number, and wake it much later."""
@@ -263,25 +398,58 @@ class Node:
         if self.rank == 0:
             study.value("read-me", "0" * 100)
         self.together("reader-start")
-        reads = 0
+        reads, versions = 0, []  # what the others read, without repetitions
         if self.rank == 0:
             for n in range(1, count):
                 study.value("read-me", str(n % 10) * 100)
+                time.sleep(0.01)
                 if n % 5 == 0:
                     study.clean()
             path.touch()
         else:
             study.names()
-            while not path.exists():
+            for _ in self.tries("reader"):
+                if path.exists():
+                    break
                 try:
                     data = study.read("read-me")
                     self.expect("reader", len(set(data)) == 1 and len(data) == 100, f"read {data}")
                     reads += 1
+                    if [data] != versions[-1:]:
+                        versions.append(data)
                 except praxic.Error as exc:
                     self.expect("reader", False, str(exc))
                     break
-        reads = self.together("reader-done", reads)
-        return f"{count} changes with {count // 5} cleanups, meanwhile read {reads} times"
+        reads, versions = zip(*self.together("reader-done", (reads, len(versions))))
+        if min(versions[1:]) < count // 10:
+            self.unclear.append(f"reader: the others only saw {versions[1:]} of {count} contents. Use more --rounds")
+        return f"{count} changes with {count // 5} cleanups, meanwhile read {reads[1:]} times and saw {versions[1:]} contents"
+
+    def open(self, study):
+        """Every machine reads a stored copy while machine 1 deletes it."""
+        size, kept = 4 << 20, 0
+        if self.rank == 0:
+            study.value("large-copy", "old " * (size // 4))
+        self.together("open-start")
+        key = study.digest_of(study.data("large-copy"))
+        with study.blobs.path(key).open("rb") as source:
+            start = source.read(100)
+            self.together("open-reading")
+            if self.rank == 1:
+                study.value("large-copy", "new")
+                study.clean()
+                self.expect("open", not study.blobs.has(key, sure=True), "the copy was not deleted")
+            self.together("open-deleted")
+            try:
+                data = start + source.read()
+                kept = digest(data) == key
+                self.expect("open", kept, f"{len(data)} other bytes instead of those of the deleted copy")
+            except OSError as exc:
+                self.expect("open", exc.errno == errno.ESTALE, str(exc))
+        self.together("open-closed")
+        self.expect("open", study.read("large-copy") == b"new", "the new contents are wrong")
+        kept = self.together("open-done", kept)
+        return f"the copy was deleted, and machines could read it to the end: {kept}"
 
     def claim(self, study, count):
         """A counter in a plain file, which only stays right if one machine at a time changes it."""
@@ -289,8 +457,13 @@ class Node:
         if self.rank == 0:
             counter.write_text("0")
         self.together("claim-start")
-        busy = done = 0
-        while done < count:
+        busy, turns = 0, []
+        for _ in self.tries("claim"):
+            if len(turns) == count:
+                break
+            time.sleep(0.05 * random.random())
+            study.records.refresh()
+            busy += study.batches.state.claim() is not None
             try:
                 with study.batches.lock():
                     # Opened anew after the claim, so the filesystem has to show the last content.
@@ -300,14 +473,15 @@ class Node:
                         target.write(str(value + 1))
                         target.flush()
                         os.fsync(target.fileno())
-                done += 1
+                turns.append(value)
             except praxic.Error as exc:
-                self.expect("claim", "Busy" in str(exc) or "Nothing of this change" in str(exc), str(exc))
-                busy += 1
+                self.expect("claim", "Busy" in str(exc) or REPEAT in str(exc), str(exc))
         waits = self.together("claim-done", busy)
         total = int(counter.read_text())
         self.expect("claim", total == self.of * count, f"counted to {total}, not {self.of * count}")
-        return f"counted to {total}, refused as busy {waits}"
+        if not any(waits):
+            self.unclear.append("claim: no machine ever had to wait for another one. Use more --rounds")
+        return f"counted to {total}, {self.met('claim', turns)}, had to wait {waits} times"
 
     def run(self, study, count):
         log = study.root / "log"
@@ -319,7 +493,7 @@ class Node:
         ran = 0
         for n in range(count):
             self.together(f"run-{n}")
-            while True:
+            for _ in self.tries("run"):
                 try:
                     ran += len(study.run(f"logged-{n}")["ran"])
                     break
@@ -343,40 +517,74 @@ class Node:
         self.together("run-end")
         return f"{count} commands, each run once, by {counts}"
 
-    def jobs(self, study):
-        """Machine 0 submits to a pretended Slurm. Machine 1 adds work, and the last one collects it all."""
-        tools, jobs, go = (self.directory / name for name in ("slurm", "jobs", "go"))
+    def submit(self, study, count):
+        """Everyone submits the same work. Its command waits, so nobody can find it done."""
         if self.rank == 0:
-            for folder in (tools, jobs):
-                folder.mkdir()
-            for name, script in SLURM.items():
-                (tools / name).write_text("#!/bin/sh\n" + script.format(jobs=f"'{jobs}'") + "\n")
-                (tools / name).chmod(0o755)
-            study.template("wait", ["sh", "-c", f"while [ ! -e '{go}' ]; do sleep 0.05; done; echo {{n:value}} > {{o}}"],
-                           outputs=["o"])
-            for n in range(2):
-                study.use("wait", name=f"job-{n}", inputs={"n": n}, outputs={"o": f"from-job-{n}"})
+            self.waiting(study, "submitted", range(count))
+        self.together("submit-start")
+        before, mine = len(os.listdir(self.directory / "jobs")), 0
+        for n in range(count):
+            self.together(f"submit-{n}")
+            try:
+                mine += bool(study.submit(f"submitted-{n}", cores=1, memory=100, minutes=5)["pool"])
+            except praxic.Error as exc:
+                self.expect("submit", any(word in str(exc) for word in ("Busy", "still", "uncertain", "Collect")), str(exc))
+        mine = self.together("submit-done", mine)
+        machine.look_again(self.directory / "jobs")
+        started = len(os.listdir(self.directory / "jobs")) - before
+        self.expect("submit", sum(mine) == started == count, f"{count} times the same work, but {started} jobs, by {mine}")
+        if not min(mine):
+            self.unclear.append(f"submit: one machine submitted everything ({mine}), so this was no race")
+        self.together("submit-counted")
+        if self.rank == 0:
+            self.go.touch()
+        self.together("submit-go")
+        if self.rank == self.of - 1:
+            self.collect(study, "submit")
+        self.together("submit-collected")
+        self.expect("submit", all(study.read(f"submitted-{n}") == b"%d\n" % n for n in range(count)), "a result is wrong")
+        self.together("submit-end")
+        if self.rank == 0:
+            self.go.unlink()
+        self.together("submit-over")
+        return f"{count} times the same work, one job each, by {mine}"
+
+    def waiting(self, study, name, numbers):
+        """Commands that end once ``go`` is there, or after a few minutes."""
+        study.template("wait", ["sh", "-c", f"n=0; while [ ! -e '{self.go}' ] && [ $n -lt {WAIT * 5} ]; do sleep 0.2; "
+                                "n=$((n+1)); done; echo {n:value} > {o}"], outputs=["o"])
+        for n in numbers:
+            study.use("wait", name=f"{name}-op-{n}", inputs={"n": n}, outputs={"o": f"{name}-{n}"})
+
+    def collect(self, study, check):
+        """Returns all reports, once no pool is left."""
+        reports = {}
+        for _ in self.tries(check):
+            reports.update(study.collect())
+            if not any(report["running"] for report in reports.values()) and not study.batches.active():
+                return reports
+            time.sleep(0.2)
+
+    def jobs(self, study):
+        """Machine 0 submits, machine 1 adds work, and the last one collects it all."""
+        if self.rank == 0:
+            self.waiting(study, "job", (100, 101))
         self.together("jobs-start")
-        with mock.patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
-            if any(Path(shutil.which(name)).parent != tools for name in SLURM):
-                raise SystemExit("The real Slurm commands are in the way, so this check stops")
-            pool = study.submit("from-job-0", cores=1, memory=100, minutes=5)["pool"] if self.rank == 0 else None
-            pool = self.together("jobs-submitted", pool)[0]
-            added = study.add(pool, "from-job-1")["batch"] if self.rank == 1 else None
-            added = self.together("jobs-added", added)[1]
-            if self.rank == 0:
-                go.touch()
-            self.together("jobs-go")
-            if self.rank == self.of - 1:
-                deadline = time.monotonic() + WAIT
-                while (report := study.collect(pool)[pool])["running"] and time.monotonic() < deadline:
-                    time.sleep(0.2)
-                ran = report["ran"], report["additions"][added]["ran"]
-                self.expect("jobs", ran == (["job-0"], ["job-1"]), f"collected {report}")
-            self.together("jobs-done")
-            self.expect("jobs", [study.read(f"from-job-{n}") for n in range(2)] == [b"0\n", b"1\n"], "a result is wrong")
-            self.expect("jobs", study.collect() == {}, "something is left to collect")
-            self.together("jobs-end")
+        pool = study.submit("job-100", cores=1, memory=100, minutes=5)["pool"] if self.rank == 0 else None
+        pool = self.together("jobs-submitted", pool)[0]
+        added = study.add(pool, "job-101")["batch"] if self.rank == 1 else None
+        added = self.together("jobs-added", added)[1]
+        if self.rank == 0:
+            self.go.touch()
+        self.together("jobs-go")
+        if self.rank == self.of - 1:
+            report = self.collect(study, "jobs")[pool]
+            ran = report["ran"], report["additions"][added]["ran"]
+            self.expect("jobs", ran == (["job-op-100"], ["job-op-101"]), f"collected {report}")
+        self.together("jobs-done")
+        self.expect("jobs", [study.read(f"job-{n}") for n in (100, 101)] == [b"100\n", b"101\n"], "a result is wrong")
+        self.expect("jobs", study.collect() == {}, "something is left to collect")
+        self.together("jobs-end")
         return "submitted, extended and collected on different machines"
 
     def take_over(self, study):
@@ -399,6 +607,37 @@ class Node:
         self.expect("take-over", "too-late" not in study.names(), "a lost machine still changed the study")
         return "a lost machine did not hold up the others, and changed nothing when it woke"
 
+    def deletion(self, study):
+        """Machine 0 stops while it deletes the second of four copies. Machine 1 takes over by mistake."""
+        names = [f"doomed-{n}" for n in range(4)]
+        if self.rank == 0:
+            study.template("doom", ["sh", "-c", "echo doomed {n:value} > {o}"], outputs=["o"])
+            for n, name in enumerate(names):
+                study.use("doom", name=f"doom-{n}", inputs={"n": n}, outputs={"o": name})
+            study.run(*names)
+        deleting = self.child("stop while deleting") if self.rank == 0 else None
+        self.together("deletion-held")
+        if self.rank == 1:
+            claim = study.batches.state.claim()
+            self.expect("deletion", claim and claim.get("deleting"), f"nobody is deleting: {claim}")
+            study.take_over(claim["id"])
+            deleted = study.verify()["deleted"]
+            self.expect("deletion", not deleted, f"after the take-over {deleted} are still away")
+        self.together("deletion-taken")
+        if deleting:
+            self.after(deleting, "deletion", "Someone confirmed that this process had stopped")
+        self.together("deletion-woke")
+        if self.rank == 1:
+            study.clean()
+        self.together("deletion-cleaned")
+        try:
+            self.expect("deletion", [study.read(n) for n in names] == [b"doomed %d\n" % n for n in range(4)],
+                        "a result is wrong")
+        except praxic.Error as exc:
+            self.expect("deletion", False, str(exc))
+        self.together("deletion-end")
+        return "a machine that was taken over while it deleted copies deleted none"
+
     def delay(self, study, count):
         """Machine 0 changes a value, and the others wait to see it. Clocks are not compared."""
         waits = []
@@ -420,6 +659,8 @@ class Node:
 
 def child(act, root, name):
     """Runs in its own process. ``name`` is the machine that it simulates, or None."""
+    with suppress(OSError, AttributeError):
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # End with the process that started this one, even if suspended.
     link = os.link
 
     def at_link(source, target, **options):
@@ -440,6 +681,19 @@ def child(act, root, name):
     if act == "sleep in a change":  # Others on this machine shall not wait for it.
         Changes.lock = lambda *_, **options: nullcontext()
     with on(name) if name else nullcontext(), praxic.open_study(root) as study:
+        if act == "stop while deleting":
+            replace, moved = os.replace, []
+
+            def stop_at_second(source, target):
+                if "/aside/" in str(target):
+                    moved.append(source)
+                    if len(moved) == 2:
+                        stop()
+                replace(source, target)
+
+            os.replace = stop_at_second
+            study.drop(*[f"doomed-{n}" for n in range(4)])
+            return
         if act == "hold the pools":
             with study.batches.lock():
                 stop()
@@ -470,23 +724,41 @@ def main():
     parser.add_argument("--rounds", type=int, default=100, help="how many changes each machine makes (default 100)")
     parser.add_argument("--simulate", action="store_true",
                         help="only try out this script, with several processes on one computer")
-    parser.add_argument("--any-user", action="store_true",
-                        help="let every user write in the directory, if the machines run as different users")
     args = parser.parse_args()
     args.rank, args.of = (None if n is None else int(n) for n in (args.rank, args.of))
     if args.rank is None or args.of is None or not 0 <= args.rank < args.of or args.of < 2:
         parser.error("start this with srun on at least two nodes, or give --rank and --of")
-    for name in [name for name in os.environ if name.startswith(("SLURM_", "SBATCH_"))]:
-        del os.environ[name]  # Nothing here belongs to the job in which this runs.
-    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    if args.any_user:
-        os.umask(0)
-    args.directory.mkdir(parents=True, exist_ok=True)
-    node = Node(args.directory.resolve(), args.rank, args.of, args.simulate)
-    if (node.directory / f"ready-{node.rank}").exists():
-        parser.error(f"{node.directory} was used before. Give a new directory")
-    with on(f"node-{node.rank}") if args.simulate else nullcontext():
-        return check_all(node, args.rounds)
+    directory = args.directory.absolute()
+    node = Node(directory, args.rank, args.of, args.simulate)
+    if node.rank == 0:
+        with suppress(FileNotFoundError):
+            if os.listdir(directory):
+                parser.error(f"{directory} is not empty. Give a new directory")
+        directory.mkdir(parents=True, exist_ok=True)
+    else:
+        # Machine 0 looks if the directory is new. Until then nobody writes there.
+        print(f"Machine {node.rank} waits for machine 0", flush=True)
+        node.hear("chosen", 0)
+        if (directory / f"tools-{node.rank}").exists():
+            parser.error(f"{directory} was used before. Give a new directory")
+
+    def give_up(number, _):
+        raise SystemExit(f"Stopped by {signal.Signals(number).name}" + (
+            f", as this check took more than {3 * WAIT} s" if number == signal.SIGALRM else ""))
+
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+        signal.signal(number, give_up)
+    try:
+        node.prepare()
+        if node.rank == 0:
+            node.tell("chosen")
+        with on(f"node-{node.rank}") if args.simulate else nullcontext():
+            return check_all(node, args.rounds)
+    finally:
+        signal.alarm(0)
+        node.end()
+        if node.rank == 0:
+            print(f"Everything that this wrote is in {directory}. To delete it: rm -r {shlex.quote(str(directory))}", flush=True)
 
 
 def check_all(node, rounds):
@@ -508,20 +780,26 @@ def check_all(node, rounds):
         for name, check in (("links", lambda: node.links(rounds * 5)),
                             ("folders", node.folders),
                             ("locks", node.locks),
+                            ("upgrade", lambda: node.upgrade(max(5, rounds // 5))),
                             ("edits", lambda: node.edits(study, rounds)),
                             ("late", lambda: node.late(study, max(150, rounds))),
                             ("killed", lambda: node.killed(study, 6)),
                             ("reader", lambda: node.reader(study, rounds)),
+                            ("open", lambda: node.open(study)),
                             ("claim", lambda: node.claim(study, rounds)),
-                            ("run", lambda: node.run(study, max(node.of, rounds // 5))),
+                            ("run", lambda: node.run(study, max(node.of, 4, rounds // 5))),
+                            ("submit", lambda: node.submit(study, max(4, rounds // 10))),
                             ("jobs", lambda: node.jobs(study)),
                             ("take-over", lambda: node.take_over(study)),
+                            ("deletion", lambda: node.deletion(study)),
                             ("delay", lambda: node.delay(study, 20))):
+            signal.alarm(3 * WAIT)
             found = check()
             if node.rank == 0:
                 print(f"{name}: {found}", flush=True)
         report = study.verify()
-        node.expect("verify", report["intact"] and not report.get("missing_changes"), report)
+        node.expect("verify", report["intact"] and report["complete"] and not report["deleted"]
+                    and not report.get("missing_changes"), report)
     failures = [f for ones in node.together("end", node.failed) for f in ones]
     unclear = sorted({u for ones in node.together("end-unclear", node.unclear) for u in ones})
     if node.rank == 0:
