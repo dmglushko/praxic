@@ -714,10 +714,16 @@ both, and a change to either puts the steps in doubt without anything new. We ch
   This changes `run` for claims too: it now exits 1 if something you named needs
   review or was withdrawn, where before only failed commands counted. Without names it still
   answers whether everything that can run is done, because it cannot review or prove, and
-  `praxic run && praxic prove` has to work. `check` is the strict question about the whole study.
+  `praxic run && praxic prove` has to work. A new plan answers that at the end: if it would still run something,
+  it is no success. Counting the failures that we saw missed some, because a deleted result far above
+  can stand in the way. `check` is the strict question about the whole study.
 - **Equal work is recognized in one place** for a batch, for pools and for failures. The comparison
   uses what the pools were given, not the present graph. If equal steps allow different time
   or memory, the larger limit holds for their common command, or the smaller one would decide for both.
+  A failure counts for the inputs that the command really got, because a step can share it only
+  thanks to a claim that another step does not have.
+- **A cancelled pool of a user stops `follow` only if the next plan would start its work again.** What
+  the pool was called or whether `follow` once waited for it says nothing about that.
 - **A crash exits with 2**, for every command. Python's usual 1 already means "no" here, and
   a service has to tell the two apart.
 - **`follow` marks its pools.** It must close what it opened, and must not close or

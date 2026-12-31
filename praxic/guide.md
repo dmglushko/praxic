@@ -219,8 +219,8 @@ Each name belongs to one decision, so without a prefix the second case is refuse
 - **`run` exits `0`** only if nothing failed and everything you named is up to date. A named claim
   that needs review or a withdrawn input gives `1`, as with `follow`. **Without names** both
   exit `0` once everything that they can run is done, so `praxic run && praxic prove FOLDER` works.
-  They still list claims that need review and what is withdrawn. Ask `praxic check` if the whole
-  study is up to date.
+  They still list claims that need review and what is withdrawn, also values and claims that no step
+  uses. Ask `praxic check` if the whole study is up to date.
 - **`plan`** lists steps under "Waits for a decision" while a new decision could
   still drop them. They do not run before that.
 - **If a rule fails**, its log is in the report like for any command, and other branches
@@ -288,7 +288,8 @@ that on with `loginctl enable-linger`. If your site does not allow it, ask the a
 - **If Slurm refuses the job options**, also of only one of several jobs, it stops at once with
   exit `2`. If you only reached a limit on your jobs, it closes its own idle jobs and tries again,
   as long as a job that it needs still works and for ten minutes after that.
-- **After `praxic cancel POOL`** the follower stops too. If you start it again, it continues.
+- **After `praxic cancel POOL`** the follower stops too. If you start it again, it continues. If the
+  pool is one that you submitted, it stops only if it needs work that this pool did not finish.
 
 For a local run, let the service execute
 `sh -c 'praxic collect; praxic run next-10'`, because the first `run` after a crash only

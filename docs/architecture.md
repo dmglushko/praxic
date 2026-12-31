@@ -87,13 +87,15 @@ Both share two questions, so that they cannot disagree:
 - **Did it succeed?** `Study._conclude` looks at everything above the targets. A rule
   that failed far above one, a claim that needs review, something withdrawn or deleted contents that could not
   be restored make both unsuccessful, and a restarted follower gives the same answer as the first. Without
-  targets only what could have run counts.
+  targets only what could have run counts. If not everything is up to date, a last plan that knows of no failures
+  says what still should run. That decides about success, and which failures belong in the report.
 - **Is this work new?** `Study._new_work` plans again until no command is left that is already under way
   or just failed under another name. `twins.py` is the only place that compares
   commands without a result, also those of one batch. It reads what a pool works on from its manifests,
   so the order of declarations and later changes to the graph do not matter. Equal steps can allow
   different memory and time. Their common command gets the larger of each, and a failure only
-  counts for steps that ask for the same.
+  counts for steps that ask for the same and would get the same inputs. What a cancelled pool of the
+  user left behind is compared in the same way, to see if `follow` still needs it.
 
 Making deleted contents again is work like any other. If that is not possible now, because the
 command failed or fits no job, `_plan` holds up what would read them (`gone`), while everything that
