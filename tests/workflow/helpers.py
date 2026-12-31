@@ -64,7 +64,11 @@ true
 """
 SCANCEL = """#!/bin/sh
 cd {home}
-for j in "$@"; do kill $(cat $j.pid); done
+for j in "$@"; do
+  # The worker may have seen the cancellation marker and left since squeue.
+  pid=$(cat "$j.pid") || exit 1
+  kill "$pid" 2>/dev/null || [ ! -e "/proc/$pid" ] || exit 1
+done
 """
 SRUN = """#!/bin/sh
 printf '%s\\n' "$@" > "$(dirname "$0")/srun.args"
