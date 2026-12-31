@@ -178,18 +178,18 @@ class Observation(SlurmCase):
         pool = s.submit("w0")["pool"]
         added = s.add(pool, "w1", fresh=True)["batch"]
         for state in ("queued", "pending"):
-            out, err = self.start("list", "--state", state).communicate(timeout=10)
+            out, err = self.start("list", "--select", state).communicate(timeout=10)
             self.assertFalse(err)
             first, second = json.loads(out)["data"]
             self.assertEqual((first["name"], first["state"], first["pending"]["batch"]), ("o0", "not run", pool))
             self.assertEqual((second["name"], second["state"], second["pending"]["batch"]), ("o1", "current", added))
-        self.assertFalse(s.listing(state="running")["data"])
-        self.assertEqual(s.listing(template="work", state="current")["data"], [second])
+        self.assertFalse(s.listing(select="running")["data"])
+        self.assertEqual(s.listing(select="template:work and current")["data"], [second])
         self.assertEqual(s.show("o1")["pending"], second["pending"])
         self.assertEqual(s.show("w1")["pending"], second["pending"])
         self.assertIn("w0 queued", text.render("show", s.show("o0")))
         self.assertNotIn("not run", text.render("show", s.show("o0")))
-        row, = s.table("work", state="pending", inputs={"n": 1})["rows"]
+        row, = s.table("work", select="pending and input:n=1")["rows"]
         self.assertEqual((row["operation"], row["pending"], row["state.o"]), ("w1", "queued", "current"))
 
     def test_show_and_list_identify_a_running_addition_before_its_first_result(self):
@@ -208,7 +208,7 @@ class Observation(SlurmCase):
             self.assertEqual(shown["pending"], {"operation": "w1", "batch": added, "state": "running"})
             self.assertIn(f"w1 running in batch {added}", text.render("show", shown))
             self.assertNotIn("not run", text.render("show", shown))
-            entry, = s.listing(state="running")["data"]
+            entry, = s.listing(select="running")["data"]
             self.assertEqual(entry["pending"], shown["pending"])
             poll = self.start("collect", pool)
             out, err = poll.communicate(timeout=10)

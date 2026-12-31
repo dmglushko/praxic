@@ -8,7 +8,7 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
-| `sweep.py` | Matching operations as rows with optional JSON fields |
+| `sweep.py` | The operations of a template as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
@@ -36,6 +36,21 @@ promise to the other modules lives next to their code, along with their goals
 The graph runs nothing, and workers never open the database. `study.py`
 connects the two. They share the stored copies in `store.py`, and the way an input
 of a run is written, `exact` in `graph/records.py`.
+
+## What a command is about
+
+Every command that takes several data asks `Graph._aim` first. It returns the data that
+were named or that a condition matches, and those left out because a tag hides them.
+`_mention` is the only place that accounts for hidden data. It gets this choice and what the
+command showed or touched, and counts the rest as left out. An action asks `_aim` with
+`acting=True`, so that it never takes hidden data only because a view would show them.
+A new view or action needs both, and gets
+`--select` and `--include-hidden` in `cli.py` from the shared `choose` arguments. The words for
+states are `Study.WORDS`. A new state or outcome joins them, and then no tag can have that name.
+
+Actions choose after collecting finished work, because that can change states. They
+then keep to the chosen names, also if they have to plan again. Only without any names or
+condition do they look at the whole graph again.
 
 ## Planning and reuse
 

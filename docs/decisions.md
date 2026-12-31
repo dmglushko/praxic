@@ -416,6 +416,9 @@ Formats 9 and 10 can be read, and the first change upgrades them. A study with
 open pools or unread failures of an earlier version refuses that change, because
 only the version that wrote them can read them.
 
+Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30). It keeps the
+pools of format 11, so open pools of that format carry over.
+
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
 Seven cluster jobs failed because their scripts needed directories named
@@ -491,13 +494,14 @@ the rejection of module goals in R17 and R43.
 ## R51. Filter declarations before reading results (2026-12-29)
 
 A study with 2,410 data items took 2,445 lines to list. Match names, template,
-state and input contents directly so agents need no naming convention or
-query language. A table groups the same selection by operation and shows
+state and input contents directly so agents need no naming convention. A table
+groups the same selection by operation and shows
 each output's state because reuse can supply only some outputs. Parse JSON
 only for fields the caller requests and keep each number as written. A
 float could turn a small measurement into zero. Refusing extra digits
 also rejected common scientific output. Revisit if field studies need
-filters on result contents.
+filters on result contents. We first had separate filters without a query language.
+[R65](#r65-one-condition-for-tags-and-states-2026-12-30) replaced them.
 
 ## R52. Keep the arguments the worker launched (2026-12-29)
 
@@ -629,11 +633,8 @@ cases, so each has a test and a new kind of warning means a new case.
 It also limits warnings to what was asked for. Agents complained several times
 about GPU warnings for distant inputs.
 
-`losses-are-shown` is planned. It was deferred because study scripts often declare
-an operation again on purpose. The two cases differ in the output names: say nothing
-if they stay the same, and name the results that would lose theirs. How to show this
-before the change is open. Until then, choose a new operation name as well as new
-output names to keep both sets of results.
+Results that would lose their names are now part of the planned `nothing-disappears`,
+see [R64](#r64-fewer-and-bigger-planned-promises-2026-12-30).
 
 We rejected a general promise to warn about problems, because nobody could check it.
 Warnings about runs that contradict a claim stay deferred.
@@ -650,10 +651,10 @@ and two new planned promises:
   are grouped under short headings so they stay easy to scan.
 - **Level placement:** Audited all project, graph and workflow promises against
   the ownership-and-scope rule. Workflow-specific user-facing promises (pools,
-  parallel work, failover, run inspection, failure files) stay in the workflow
+  parallel work, failover, run inspection) stay in the workflow
   module so the project list stays compact and unrelated agents are not distracted
   by execution details.
-- **`machine-presets` moved up** from the workflow manager to the project promises,
+- **`machine-presets`** (now `machine-adapters`) moved up from the workflow manager to the project promises,
   because adapting Praxic to a site can span more than job submission.
 - **`open-assumptions`** now states at the project level that an assumption only
   applies to the outputs, program and command it was made for, and never its own
@@ -680,7 +681,64 @@ writing it as a string, which would look like text from the result.
 This is about a file format, not a reason to doubt an answer, so the user agreed to
 take it out of `doubts-are-shown`. Its tests are now unit tests.
 
-## R64. Work waits for a data item, not for one attempt (2026-12-30)
+## R64. Fewer and bigger planned promises (2026-12-30)
+
+The researcher found some planned promises too small and not general.
+
+- **`nothing-disappears`** replaces `failure-files` and `losses-are-shown`. Both were
+  about output that vanishes without anyone choosing so. The wording may still change.
+- **`parts-stand-alone`** replaces `independent-review`. A part of a study that is itself a
+  study serves review, moving work and importing one result.
+- **`machine-adapters`** replaces `machine-presets`. Saved settings do not help when a
+  machine needs jobs to be submitted differently. Praxic now holds DelftBlue's
+  exact messages in its own code, which nobody else should have to do for their site.
+
+Look at the wording again once each has been built or tried.
+
+## R65. One condition for tags and states (2026-12-30)
+
+`tagged-data` asks for one way to choose data by the researcher's words and by Praxic's
+states, in queries, views and actions.
+
+- **One text, `--select 'final and stale'`**, everywhere names can stand, also in Python. It is one
+  quoted argument, because taking several words swallowed names and reasons after it. It
+  replaces `--state`, `--name`, `--input` and `--template` of `list`. Two ways to filter
+  would sooner or later mean two things. `list --table TEMPLATE` now names the table.
+- **Bare words are tags and states**, and a tag cannot take the word of a state. States have hyphens,
+  since `not run` would read as "not" and "run". So no tag can be called `run` either.
+- **`stale` is every state except `current` and `assumed`**, the same line that `check` draws. The states
+  alone mislead: after one edit the next result is `out-of-date`, those behind it are `waiting`
+  and a failed first run is `failed`, not `not-run`. A failed repeat of a current result stays apart as
+  `failed` ([R53](#r53-keep-failures-separate-from-freshness-2026-12-29)).
+- **Strict where a mistake is silent.** Unknown words are errors, as `not dead-ned` would match
+  everything. Mixing `and` with `or` needs parentheses.
+- **Tags are on data, by name.** An operation stands for all its results, as in `run` or `trace`.
+  A tag on the operation itself would need rules for outputs that differ from it.
+- **Hiding shortens lists and never makes a problem look solved.** `check` still fails for a hidden
+  problem, and says how many there are. `save --check` still fails for a damaged file. Only a hidden
+  result without a file does not fail it, since a plain `save` leaves hidden results out. For the
+  same reason `save` never lets a result take the file name of a hidden one, whatever the condition. Views show hidden data with a problem if something
+  visible rests on them. An input that a claim excuses does not count, as in `affects`.
+- **Showing is not permission.** Actions leave those same data alone and name them. Hidden data
+  are touched only if named, asked for by their tag, included with the option, or needed by
+  other work. A tag after `not` does not ask for it. We
+  rejected refusing every action with hidden matches, because routine reruns would always need another
+  option. `remove` does stop before it takes hidden data along with others.
+- **What `trace`, `affects` and `assumptions` find is complete.** Only the starting points of a
+  condition can be left out.
+- **Imported tags get the prefix.** Another study's "final" is not ours. Each entry records
+  which import brought it, so a new import cannot take away what the researcher added. If both
+  said the same, both are recorded, and the tag stays until neither says so.
+
+We rejected tags in the `data` table or as claims in the graph, since then something that decides about
+results could come to read them. We rejected Python objects that build a condition, because the
+command line would need a second form.
+
+Revisit if a new state clashes with a tag somebody uses, if agents
+want conditions on result contents or on what rests on what, or if the goal's wish to hide
+familiar assumptions should reach `trace`. Today they hide in `list`, `status` and `view`.
+
+## R66. Work waits for a data item, not for one attempt (2026-12-30)
 
 Agents know the next solve while the mesh is still computed, and asked twice to
 start it. This is the promise `build-on-unfinished-work`. A new batch now records which
@@ -717,6 +775,10 @@ graph already has, so a correction is not hidden behind the first failure.
 - Slurm jobs that can do nothing yet wait in the queue for the jobs of the other pool.
   Starting them at once paid for the wait, and a long mesh could use up their walltime.
 
+- Conditions have the word `awaiting-input` for this work, because `waiting` already means a result
+  whose inputs changed ([R65](#r65-one-condition-for-tags-and-states-2026-12-30)). A condition chooses many
+  things at once, so work that another batch has already is named under `elsewhere` and does not stop the rest.
+
 We rejected:
 
 - **Waiting for data that nobody computes yet.** There would be no job for Slurm to wait for,
@@ -752,13 +814,28 @@ much time, or when several hosts change a study.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Discovery needs an experiment first** (2026-12-30). The researcher doubts that
+  `discover-outputs` should be promised before we know whether and how far it can work.
+  They see it and `verify-declared-inputs` as two sides of one question: which files
+  does a command really read and write? Finding everything is impossible, and outputs
+  are much easier than inputs. Earlier tracing work did not give reliable
+  dependencies, see [R1](#r1-declare-inputs-and-outputs-do-not-discover-them-2026-12-24).
+  Both promises stay planned for now, by the researcher's choice. Try discovery on real
+  commands before settling how far they go. Until then declare both.
+- **How much `nothing-disappears` should cover** (2026-12-30). The researcher wants to
+  think more about it, so it is built last. Open: does it cover every earlier result or
+  only failed files and results about to lose their names, and what cleans up the
+  storage? Until then, choose a new operation name as well as new output names to keep
+  both sets of results, and mirror diagnostics to stderr.
 - **Settings for one machine** (2026-12-30). The general Slurm request did not
   work on DelftBlue at first: the site wanted a task count and refused memory
   per node. The researcher wants anyone to be able to adapt Praxic to their own
   machine, with presets or plugins, instead of one Slurm solution for all sites.
-  The planned project promise `machine-presets` only says that it is possible.
-  Decide whether settings are enough or a site can also supply code, and where a
-  preset lives so that several studies can use it. Until then pass the site's
+  The researcher explained that saved settings are the smaller part. Someone whose
+  machine Praxic does not support should be able to write their own adapter for it.
+  The planned promise is now `machine-adapters`. How to do it is very uncertain, so
+  a working prototype comes first. Decide what an adapter can replace, and where it
+  lives so that several studies can use it. Until then pass the site's
   options on each `submit`, with `--extra` for the ones Praxic does not know.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times

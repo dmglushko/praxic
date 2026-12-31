@@ -5,8 +5,8 @@ Why this module exists is in [its goal](goal.md).
 Serves [project promises](../../docs/promises.md): `current-means-current`,
 `no-repeated-work`, `run-anywhere`, `supported-environments`, `no-silent-failure`,
 `doubts-are-shown`, `build-on-unfinished-work`, `safe-together`,
-`results-choose-next-steps`, `machine-presets`, `discover-outputs` and
-`verify-declared-inputs`.
+`results-choose-next-steps`, `machine-adapters`, `nothing-disappears`,
+`discover-outputs` and `verify-declared-inputs`.
 
 ## Current
 
@@ -50,11 +50,6 @@ even across concurrent callers or when a submission reply is lost. This holds
 while all changes to a study come from one host at a time. If Praxic cannot tell
 whether earlier work ended, it says what is missing, you can confirm the end
 yourself, and other work you name can continue meanwhile.
-
-## Planned
-
-**failure-files**: You can name files to keep when a command fails. They are
-returned with the failure and never count as results.
 
 ## Left open
 

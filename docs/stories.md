@@ -77,3 +77,9 @@ first. It waits for the mesh. The CPU job stays for post-processing while
 the solve runs. I collect the final result and check which job ran each
 step. If the GPU job ran out of time, I want to see that and submit the
 same target with more time, keeping the mesh.
+
+## Use Praxic on a machine it does not support (2026-12-30)
+
+I want to run my study on a cluster that Praxic does not know, and its usual way of
+submitting jobs is refused there. I write an adapter for that machine, without waiting
+for Praxic to support it. My studies then run there like anywhere else.

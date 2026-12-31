@@ -16,6 +16,11 @@ class Edge(NamedTuple):
     given: tuple  # the inputs that the claim was made for
     unused: tuple  # (claim, reason) for each claim that does not count here
 
+    @property
+    def needs(self):
+        """The data whose state decides whether this output is up to date."""
+        return {self.follows} if self.ignored else {self.input, self.follows}
+
 
 class Links:
     """One look at the graph. Make a new one after a change, also of a file."""
@@ -97,6 +102,10 @@ class Links:
             return set()
         return {*op["inputs"].values(),
                 *(c for c in self.claims(data) if data not in self.evidence(c))}
+
+    def needs(self, data):
+        """What its freshness depends on. An input that a claim excuses is not part of it."""
+        return set().union(*(edge.needs for edge in self.edges(data)))
 
     # The map ---------------------------------------------------------------------
 

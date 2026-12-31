@@ -19,8 +19,8 @@ class Selection(AccessCase):
         s.template("copy", "cp {x:path} {out}", outputs=["out"])
         s.use("copy", name="named", inputs={"x": "identity"})
         s.use("copy", name="literal", inputs={"x": token})
-        expected = self.report("list", "--input", 'x:="identity"')
-        self.assertEqual(s.listing(inputs={"x": token}), expected)
+        expected = self.report("list", "--select", 'input:x="identity"')
+        self.assertEqual(s.listing(select="input:x=identity"), expected)
         self.assertCountEqual([r["name"] for r in expected["operations"]], ["literal", "named"])
         s.value("identity", "changed")
         self.assertEqual(s.read("literal.x"), b"identity")
@@ -49,20 +49,19 @@ class Selection(AccessCase):
         self.upper()
         s.run("solve4")
         self.write("matrix.txt", "B")
-        self.assertEqual([r["name"] for r in self.report("list", "--state", "out of date")["data"]],
+        self.assertEqual([r["name"] for r in self.report("list", "--select", "out-of-date")["data"]],
                          ["solution4", "timing4"])
-        args = ["list", "--template", "solve", "--name", "solution*", "-i", "threads=4",
-                "--input", "matrix=B", "--state", "out of date"]
-        filtered = self.report(*args)
+        filtered = self.report("list", "-s", "template:solve and name:solution* and input:threads=4 "
+                               "and input:matrix=B and out-of-date")
         self.assertEqual([r["name"] for r in filtered["data"]], ["solution4"])
         self.assertEqual(filtered["data"][0]["state"], "out of date")
         self.assertEqual([r["name"] for r in filtered["operations"]], ["solve4"])
-        self.assertNotIn("timing", self.cli("list", "--name", "plot"))
-        self.assertEqual(s.listing(inputs={"threads": 42})["data"], [])
-        self.assertEqual(s.listing(name="solve8", inputs={"threads": 8}), self.report(
-            "list", "--template", "solve", "--input", "threads=8"))
-        self.assertIn("Did you mean", self.cli("list", "--template", "slove", code=2))
-        self.assertIn("Unknown state", self.cli("list", "--state", "changed", code=2))
+        self.assertNotIn("timing", self.cli("list", "-s", "name:plot"))
+        self.assertEqual(s.listing(select="input:threads=42")["data"], [])
+        self.assertEqual(s.listing(select="name:solve8 and input:threads=8"), self.report(
+            "list", "--select", "template:solve and input:threads=8"))
+        self.assertIn("Did you mean", self.cli("list", "-s", "template:slove", code=2))
+        self.assertIn("neither a tag nor a state", self.cli("list", "-s", "changed", code=2))
 
     def test_value_arguments_from_named_data_files_and_results(self):
         s = self.study
@@ -73,7 +72,7 @@ class Selection(AccessCase):
         s.use("step", name="next", inputs={"n": "first.out"})
         s.use("step", name="last", inputs={"n": "panels"})
         s.run("first")
-        self.assertEqual([r["name"] for r in s.listing(inputs={"n": 160})["data"]],
+        self.assertEqual([r["name"] for r in s.listing(select="input:n=160")["data"]],
                          ["first.out", "next.out", "last.out"])
         self.assertEqual(s.table("step")["rows"][1]["in.n"], "160")
         self.assertEqual(s.table("step")["rows"][0]["out.out"], "160\n")
@@ -86,7 +85,7 @@ class Selection(AccessCase):
         s.clone("one", "two")
         s.clone("one", "later", inputs={"panels": 80})
         s.run("one", "two")
-        args = ["list", "--template", "solve", "--table", "--field", "out:/a~1b/0/~0",
+        args = ["list", "--table", "solve", "--field", "out:/a~1b/0/~0",
                 "--field", "out:/a~1b/0/score"]
         table = self.report(*args)
         self.assertEqual([r["operation"] for r in table["rows"]], ["one", "two", "later"])
@@ -94,14 +93,14 @@ class Selection(AccessCase):
         self.assertEqual(table["rows"][1]["out:/a~1b/0/score"], 0.125)
         self.assertIsNone(table["rows"][2]["out:/a~1b/0/score"])
         self.assertIn("not run", self.cli(*args))
-        output = self.cli(*args, "--csv", "-i", "panels=160")
+        output = self.cli(*args, "--csv", "-s", "input:panels=160")
         rows = list(csv.DictReader(io.StringIO(output)))
         self.assertEqual(len(rows), 2)
         self.assertEqual(list(rows[0]), table["columns"])
         self.assertEqual(rows[1]["in.panels"], "160")
         self.assertEqual(rows[0]["out:/a~1b/0/~0"], "two, words")
-        self.assertEqual(len(self.report(*args, "--state", "not run")["rows"]), 1)
-        self.assertEqual(self.report(*args, "-i", "panels=40")["rows"], [])
+        self.assertEqual(len(self.report(*args, "-s", "not-run")["rows"]), 1)
+        self.assertEqual(self.report(*args, "-s", "input:panels=40")["rows"], [])
         self.assertIn("one.out", self.cli(*args, "--field", "out:/unknown", code=2))
         self.assertIn("Outputs", self.cli(*args, "--field", "bad:/x", code=2))
         s.value("source", "plain text")
@@ -114,19 +113,20 @@ class Selection(AccessCase):
         s.template("write", ["sh", "-c", 'printf %s "$1" > {x}', "sh", "{a:value}"], outputs=["x"])
         s.use("write", name="use", inputs={"a": "formal"})
         self.assertEqual(s.table("write")["rows"][0]["in.a"], "this is true\n3 < 5")
-        self.assertEqual(s.listing(inputs={"a": "this is true"})["data"], [])
+        self.assertEqual(s.listing(select='input:a="this is true"')["data"], [])
         s.run()
         actual = s.show("use.x")["run"]["argv"][-1]
-        rows = self.report("list", "--template", "write", "--table", "-i", "a=" + actual)["rows"]
+        rows = self.report("list", "--table", "write", "-s", "input:a=" + json.dumps(actual))["rows"]
         self.assertEqual(rows[0]["in.a"], actual)
 
-    def test_repeated_input_filters_are_not_silently_discarded(self):
+    def test_the_same_input_twice_is_a_choice_or_a_contradiction(self):
         s = self.study
         s.template("cp", "cp {d:path} {x}", outputs=["x"])
-        for n in (1, 2):
+        for n in (1, 2, 3):
             s.use("cp", name=f"row{n}", inputs={"d": n})
-        for first, last in (("d=1", "d=2"), ("d:=2", "d=1")):
-            self.assertIn("once", self.cli("list", "-i", first, "--input", last, code=2))
+        for joined, rows in (("or", ["row1.x", "row2.x"]), ("and", [])):
+            found = s.listing(select=f"input:d=1 {joined} input:d=2")["data"]
+            self.assertEqual([row["name"] for row in found], rows)
 
     def test_missing_source_and_output_stay_empty_with_or_without_fields(self):
         s = self.study
@@ -138,7 +138,7 @@ class Selection(AccessCase):
             row, = s.table("cp", fields=fields)["rows"]
             self.assertIsNone(row["in.d"])
             self.assertIsNone(row["out.x"])
-        csv_text = self.cli("list", "--template", "cp", "--csv", "--field", "x:/v")
+        csv_text = self.cli("list", "--table", "cp", "--csv", "--field", "x:/v")
         row, = list(csv.DictReader(io.StringIO(csv_text)))
         self.assertEqual([row[k] for k in ("in.d", "out.x", "x:/v")], ["", "", ""])
 
@@ -147,7 +147,7 @@ class Selection(AccessCase):
         s.template("cp", "cp {d:path} {x}", outputs=["x"])
         s.use("cp", name="ptr", inputs={"d": {"a": [42], "a~2": 1, "00": 2}})
         s.run()
-        args = ["list", "--template", "cp", "--field"]
+        args = ["list", "--table", "cp", "--field"]
         for field in ("x:/a/00", "x:/a/٠", "x:/a~2", "x:/a~"):
             with self.subTest(field=field):
                 self.assertIn("JSON", self.cli(*args, field, code=2))
@@ -161,7 +161,7 @@ class Selection(AccessCase):
         for i, number in enumerate(numbers):
             s.use("cp", name=f"row{i}", inputs={"d": praxic.Text('{"v":' + number + '}')})
         s.run()
-        args = ["list", "--template", "cp", "--field", "x:/v"]
+        args = ["list", "--table", "cp", "--field", "x:/v"]
         self.assertEqual([line.split()[-1] for line in self.cli(*args).splitlines()[1:]], numbers)
         rows = csv.DictReader(io.StringIO(self.cli(*args, "--csv")))
         self.assertEqual([row["x:/v"] for row in rows], numbers)
@@ -181,7 +181,7 @@ class Selection(AccessCase):
         for i, value in enumerate(shown):
             s.use("cp", name=f"row{i}", inputs={"d": praxic.Text('{"v":' + value + ',"other":2}')})
         s.run()
-        args = ["list", "--template", "cp", "--field", "x:/v", "--field", "x:/other"]
+        args = ["list", "--table", "cp", "--field", "x:/v", "--field", "x:/other"]
         plain = self.cli(*args)
         self.assertEqual([line.split()[-2] for line in plain.splitlines()[1:]], shown)
         rows = list(csv.DictReader(io.StringIO(self.cli(*args, "--csv"))))
@@ -220,7 +220,7 @@ class Selection(AccessCase):
         ]
         for fields, tokens in cases:
             with self.subTest(fields=list(fields)):
-                report = self.report("list", "--template", "limit", *(a for f in fields for a in ("--field", f)))
+                report = self.report("list", "--table", "limit", *(a for f in fields for a in ("--field", f)))
                 row, = report["rows"]
                 self.assertEqual({f: row[f] for f in fields}, fields)
                 if tokens is None:
@@ -239,18 +239,19 @@ class Selection(AccessCase):
         # A directory is unreadable as a file, also when tests run as root.
         (self.root / "private").unlink()
         (self.root / "private").mkdir()
-        args = ["list", "--template", "cp", "-i", "d=5"]
-        for filters in (["--name", "ok"], ["--name", "ok.*"], ["-i", "n=1"]):
-            with self.subTest(filters=filters):
-                self.assertEqual(self.report(*args, *filters)["data"][0]["name"], "ok.x")
-                self.assertEqual(self.report(*args, *filters, "--table")["rows"][0]["operation"], "ok")
-        for options in (args, ["list", "--state", "current"], ["list", "--template", "cp", "--csv"]):
+        slow = "input:d=5"
+        for cheap in ("name:ok", "name:ok.*", "input:n=1"):
+            with self.subTest(cheap=cheap):
+                args = ["list", "--select", f"template:cp and {slow} and {cheap}"]
+                self.assertEqual([row["name"] for row in self.report(*args)["data"]], ["ok.x"])
+                self.assertEqual(self.report(*args, "--table", "cp")["rows"][0]["operation"], "ok")
+        for options in (["list", "-s", slow], ["list", "-s", "current"], ["list", "--table", "cp", "--csv"]):
             with self.subTest(options=options):
                 error = self.cli(*options, code=2)
                 self.assertIn("private", error)
                 self.assertNotIn("Traceback", error)
         with self.assertRaisesRegex(praxic.Error, "private"):
-            s.listing(inputs={"d": 5})
+            s.listing(select=slow)
         with self.assertRaisesRegex(praxic.Error, "private"):
             s.table("cp")
 
@@ -261,8 +262,8 @@ class Selection(AccessCase):
         before = cache.read_bytes()
         later = praxic.store.time.time() + 60
         with mock.patch.object(praxic.store.time, "time", lambda: later):
-            self.report("list", "--template", "solve", "--table")
+            self.report("list", "--table", "solve")
         self.assertEqual(cache.read_bytes(), before)
         cache.unlink()
-        self.report("list", "--state", "current")
+        self.report("list", "--select", "current")
         self.assertFalse(cache.exists())

@@ -4,8 +4,9 @@ Why this module exists is in [its goal](goal.md).
 
 Serves [project promises](../../docs/promises.md): `complete-record`,
 `trace-both-ways`, `current-means-current`, `open-assumptions`,
-`build-on-unfinished-work`, `safe-together`, `losses-are-shown`,
-`results-choose-next-steps`, `discover-outputs` and `tagged-data`.
+`build-on-unfinished-work`, `safe-together`, `nothing-disappears`,
+`parts-stand-alone`, `results-choose-next-steps`, `discover-outputs` and
+`tagged-data`.
 
 ## Current
 

@@ -14,11 +14,13 @@ from typing import NamedTuple
 
 from . import lean, sweep
 from .graph import (
+    AWAITING,
     FINE,
     NOT_RUN,
     OUT_OF_DATE,
     REVIEW,
     TEMPLATE,
+    Aim,
     Graph,
     Links,
     change,
@@ -77,9 +79,13 @@ def _check_amount(key, amount):
         raise Error(f"{key} must be a whole number from {least}, not {amount!r}")
 
 
-def _file_name(name):
+def _is_file_name(name):
     path = PurePosixPath(name)
-    if not name or path.is_absolute() or ".." in path.parts or str(path) != name:
+    return bool(name) and not path.is_absolute() and ".." not in path.parts and str(path) == name
+
+
+def _file_name(name):
+    if not _is_file_name(name):
         raise Error(f"Invalid file name {name!r}. Use a relative path without '..'")
     return name
 
@@ -152,12 +158,14 @@ class Study(Graph):
     public_methods = (
         "edit", "close", "file", "value", "claim", "template", "use", "clone",
         "ignore", "depend", "inherit", "map", "judge", "confirm", "withdraw", "restore",
-        "remove", "remove_template", "plan", "run", "submit", "add", "close_pool",
+        "remove", "remove_template", "tag", "untag", "tags", "remove_tag", "plan", "run", "submit", "add", "close_pool",
         "collect", "cancel",
         "status", "check", "trace", "affects", "compare", "assumptions", "show",
         "listing", "table", "names", "operations", "templates", "template_spec", "read", "path",
         "save", "import_study", "verify", "drop", "clean", "lean_export", "lean_check",
     )
+
+    WORDS = (*Graph.WORDS, "failed", "blocked", "pending", "queued", "running", AWAITING)
 
     def __init__(self, root, *, create=False, read_only=False):
         super().__init__(root, create=create, read_only=read_only)
@@ -349,7 +357,7 @@ class Study(Graph):
                     inputs[port] = self.value(key, source)
                     inline.append(port)
                 self._check_source(template, spec, port, self.data(inputs[port]))
-            made = {}
+            made, before = {}, {d: self.records.tags_of(d) for d in prev["outputs"].values()} if prev else {}
             for port in spec["outputs"]:
                 made[port] = outputs.get(port, f"{name}.{port}")
                 if self._find(made[port]) is None:
@@ -361,7 +369,8 @@ class Study(Graph):
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != made:
                 self._require_acyclic(made.values())
             self._layout(op, spec)
-        return {"operation": name, "inputs": inputs, "outputs": made}
+            lost = {d: tags for d, tags in before.items() if tags and self._find(d) is None}
+        return {"operation": name, "inputs": inputs, "outputs": made, **({"tags_lost": lost} if lost else {})}
 
     def _write_marks(self, name, marks):
         """Turn marked inputs into rules of this operation, and drop those of earlier marks."""
@@ -575,10 +584,29 @@ class Study(Graph):
                 return found
         return None
 
-    def plan(self, *targets, fresh=False):
+    def plan(self, *targets, fresh=False, select=None, include_hidden=False):
         """Preview from collected results. Pending work and unknown pools are reported separately."""
-        plan = self._plan(*targets, fresh=fresh)
-        return self._plan_report(plan)
+        aim = self._work(targets, select, include_hidden)
+        plan = self._plan(fresh=fresh, aim=aim)
+        return self._about(self._plan_report(plan), aim, plan)
+
+    def _about(self, report, aim, plan):
+        """Say how much a condition chose, what stays out of a plan and which hidden results are in it."""
+        if aim.chosen:
+            report["selected"] = len(aim.names)
+        made = [d for op in plan["run"] if op["name"] in self.records.ops for d in op["outputs"].values()]
+        return self._mention(report, aim, [d for d in (*made, *plan["reused"]) if self._find(d)])
+
+    def _work(self, targets, select, include_hidden):
+        """What to bring up to date. Without names or a condition only results of commands count."""
+        aim = self._aim(targets, select, include_hidden, acting=True)
+        return self._only(aim, {d for op in self.operations("execute") for d in op["outputs"].values()})
+
+    @staticmethod
+    def _only(aim, results):
+        if not aim.every:
+            return aim
+        return aim._replace(**{k: [n for n in getattr(aim, k) if n in results] for k in ("names", "hidden", "needed")})
 
     def _plan_report(self, plan):
         report = {"run": [op["name"] for op in plan["run"]], "reused": sorted(plan["reused"])}
@@ -617,20 +645,22 @@ class Study(Graph):
                 todo += sorted(links.above(key), key=lambda n: self.data(n)["rank"], reverse=True)
         return goals
 
-    def _plan(self, *targets, fresh=False):
+    def _plan(self, *targets, fresh=False, aim=None):
         """Find every result that can be reused, and which operations must run."""
-        if fresh and not targets:
+        aim = aim or self._aim(targets)
+        if fresh and aim.every:
             raise Error("Name what to run afresh")
         links = Links(self)
-        if targets:
-            goals = self._goals(targets, links)
+        if aim.every:  # also what someone declared since
+            hidden = set(aim.hidden)
+            goals = [d for op in self.operations("execute") for d in op["outputs"].values() if d not in hidden]
         else:
-            goals = [d for op in self.operations("execute") for d in op["outputs"].values()]
+            goals = self._goals(aim.names, links)
         order = self._order(self._upstream(goals, links), links) if goals else []
         index, rerun = {}, {}
         while True:
             settled, found = self._settle(order, rerun, index, set(goals) if fresh else (), links)
-            needed, demanded = self._needed(order, goals, settled, restore=bool(targets))
+            needed, demanded = self._needed(order, goals, settled, restore=not aim.every)
             # One command makes all outputs of an operation, and all of them
             # will come from the new run. So none counts as settled before it.
             stale = [
@@ -693,12 +723,12 @@ class Study(Graph):
         return {e.port: e.follows for e in edges
                 if e.port in ignored and now[e.port] != used.get(e.port)}
 
-    def _plan_and_reuse(self, *targets, fresh=False):
+    def _plan_and_reuse(self, aim, *, fresh=False):
         """Make a plan and point results at the runs it found, all for one state of the graph."""
-        plan, loads = self._plan(*targets, fresh=fresh), self.records.loads
+        plan, loads = self._plan(fresh=fresh, aim=aim), self.records.loads
         with self.edit():
             if self.records.loads != loads:  # someone changed it since, perhaps a claim that allowed a run
-                plan = self._plan(*targets, fresh=fresh)
+                plan = self._plan(fresh=fresh, aim=aim)
             for name, (run, because) in plan["reused"].items():
                 self.bind(name, run, because)
         return plan
@@ -844,11 +874,11 @@ class Study(Graph):
         makers = {n: op for n in rows if (op := self.producer(n)) and op["kind"] == "execute"}
         found, ready = {}, []
         if makers:
-            plan = self._plan(*makers)
+            plan = self._plan(aim=Aim(list(makers)))
             running = {op["name"] for op in plan["run"]}
             ready = [n for n, op in makers.items() if op["name"] not in running and plan["available"].get(n)]
             if ready and plan["reused"]:
-                self._plan_and_reuse(*ready)
+                self._plan_and_reuse(Aim(ready))
         for name, row in rows.items():
             if op := makers.get(name):
                 found[name] = plan["available"][name] if name in ready else None, op["name"], op["port"]
@@ -860,7 +890,7 @@ class Study(Graph):
         return found
 
     @staticmethod
-    def _mention(report, commands):
+    def _say_waits(report, commands):
         """Say what the new work waits for and what stays with other batches."""
         if commands.awaits:
             report["awaits"] = {at["operation"]: at["batch"] for at in commands.awaits.values()}
@@ -913,7 +943,8 @@ class Study(Graph):
             raise Error(f"{op['name']!r} runs {name!r}, which is not installed")
         return path
 
-    def run(self, *targets, fresh=False, cores=None, memory=None, idle_seconds=0, _announce=None):
+    def run(self, *targets, fresh=False, cores=None, memory=None, idle_seconds=0, select=None, include_hidden=False,
+            _announce=None):
         """Bring results up to date on this machine. Runs only what is needed.
 
         ``fresh`` runs the operations behind the named targets even if an
@@ -925,13 +956,15 @@ class Study(Graph):
         """
         _check_idle(idle_seconds)
         with self._batch_lock():
-            warnings = self._settle_batches(targets)
-        plan = self._plan_and_reuse(*targets, fresh=fresh)
+            warnings = self._settle_batches(self._work(targets, select, include_hidden))
+        # Choose only now, because collecting can change the states.
+        aim = self._work(targets, select, include_hidden)
+        plan = self._plan_and_reuse(aim, fresh=fresh)
         loads = self.records.loads
         with self._batch_lock():
             if self.records.loads != loads:
-                plan = self._plan_and_reuse(*targets, fresh=fresh)
-            self._restore_inputs(targets)
+                plan = self._plan_and_reuse(aim, fresh=fresh)
+            self._restore_inputs(aim)
             report = {"ran": [], "reused": sorted(plan["reused"]), "failed": {}, "blocked": [], "unfinished": [],
                       "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
             if plan["run"]:
@@ -951,12 +984,22 @@ class Study(Graph):
                 part["warnings"] = [*report.get("warnings", []), *part["warnings"]]
             report.update(part)
         self.records.refresh(now=True)
-        names = targets or [d for op in self.operations() for d in op["outputs"].values()]
-        state = self.check(*names) if names else {"current": True, "problems": {}}
+        if aim.every:
+            links = Links(self)
+            aim = self._only(self._aim((), None, include_hidden, links, acting=True), set(self.records.makers))
+            state = self._check(aim)
+            # No run makes a judgment or proof. A hidden one only matters here if it needs attention.
+            states = self._observed(aim.hidden, links)
+            aim = aim._replace(hidden=[n for n in aim.hidden if self.producer(n)["kind"] == "execute"
+                                       or states[n]["state"] not in FINE])
+        else:
+            aim = aim._replace(names=self._targets(aim.names), hidden=[n for n in aim.hidden if self._find(n)],
+                               needed=[n for n in aim.needed if self._find(n)])
+            state = self._check(aim)
         summarize(report)
         if "archive" in report:
             self.batches.deliver_report(batch.name, report)
-        return {**report, "current": state["current"], "problems": state["problems"]}
+        return self._about({**report, "current": state["current"], "problems": state["problems"]}, aim, plan)
 
     @contextmanager
     def _batch_lock(self, *, wait=False, only=None, confirmed=False):
@@ -977,9 +1020,9 @@ class Study(Graph):
             if not self.batches.passed_on:
                 self.batches.redirect(present)
 
-    def _restore_inputs(self, targets):
+    def _restore_inputs(self, aim):
         """Copy files and values again whose stored copy was deleted."""
-        for key in self._goals(targets):
+        for key in () if aim.every else self._goals(aim.names):
             run, inputs = self.run_of(key), self.inputs(self.producer(key))
             for port, row in inputs.items():
                 if run and not self.producer(row["name"]):
@@ -991,7 +1034,7 @@ class Study(Graph):
         """A new pool that this process owns."""
         report = {} if report is None else report
         commands = self._commands(plan, targets)
-        self._mention(report, commands)
+        self._say_waits(report, commands)
         return self._new_pool(report, commands, partition, **options)
 
     def _new_pool(self, report, commands, partition, **options):
@@ -1011,14 +1054,15 @@ class Study(Graph):
             awaits=commands.awaits, path=os.environ.get("PATH", os.defpath), partition=partition, **options,
         )
 
-    def _settle_batches(self, targets):
+    def _settle_batches(self, aim):
         operations = None
-        if targets:
-            operations = {op["name"] for key in self._upstream(self._goals(targets))
+        if not aim.every:
+            operations = {op["name"] for key in self._upstream(self._goals(aim.names))
                           if (op := self.producer(key))}
         return self.batches.settle(self._import, operations)
 
-    def submit(self, *targets, workers=None, fresh=False, idle_seconds=0, dry_run=False, **allocation):
+    def submit(self, *targets, workers=None, fresh=False, idle_seconds=0, dry_run=False, select=None,
+               include_hidden=False, **allocation):
         """Run on Slurm. The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
@@ -1032,7 +1076,8 @@ class Study(Graph):
         partition = sorted({name for p in gpu for name in p["partition"].split(",")}) if all(
             p.get("partition") for p in gpu) else []
         if dry_run:
-            plan = self._plan(*targets, fresh=fresh)
+            aim = self._work(targets, select, include_hidden)
+            plan = self._plan(fresh=fresh, aim=aim)
             report = {"dry_run": True, **self._plan_report(plan), "requests": [],
                       "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
             if plan["run"]:
@@ -1041,12 +1086,12 @@ class Study(Graph):
                     commands = self.batches.join(commands, named=bool(targets))
                 except Error as exc:
                     report.setdefault("warnings", []).append(f"Cannot preview this before collection. {exc}")
-                    return report
-                self._mention(report, commands)
+                    return self._about(report, aim, plan)
+                self._say_waits(report, commands)
                 report["run"] = commands.order
                 report["work_files"] = {k: v for k, v in report["work_files"].items() if k in commands.order}
                 batch = self.home / "batches" / "<POOL>"
-                _, condition = self._condition(batch, commands, profiles)
+                _, condition = self._start_after(batch, commands, profiles)
                 try:
                     self.batches.require_startable(batch.name, commands)
                 except Error as exc:
@@ -1054,20 +1099,22 @@ class Study(Graph):
                 report["requests"], _ = slurm.requests(
                     batch, commands.tasks, profiles=profiles, automatic=workers is None,
                     after=condition)
-            return report
+            return self._about(report, aim, plan)
         with ExitStack() as submitting:
             with self._batch_lock():
-                warnings = self._settle_batches(targets)
-                plan = self._plan_and_reuse(*targets, fresh=fresh)
+                warnings = self._settle_batches(self._work(targets, select, include_hidden))
+                aim = self._work(targets, select, include_hidden)
+                plan = self._plan_and_reuse(aim, fresh=fresh)
                 report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
                           "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
                 self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+                self._about(report, aim, plan)
                 if not plan["run"]:
                     return report
                 commands = self._commands(plan, targets)
-                self._mention(report, commands)
+                self._say_waits(report, commands)
                 batch = engine.new_pool(self.home)
-                after, condition = self._condition(batch, commands, profiles)
+                after, condition = self._start_after(batch, commands, profiles)
                 slots, capacities = slurm.requests(
                     batch, commands.tasks, profiles=profiles, automatic=workers is None, after=condition)
                 with self.batches.unstarted(batch):
@@ -1078,7 +1125,7 @@ class Study(Graph):
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": commands.order, "jobs": ids}
 
-    def _condition(self, batch, commands, profiles):
+    def _start_after(self, batch, commands, profiles):
         """What holds back the jobs of a new pool. Your own --dependency wins."""
         return ({}, None) if slurm.conditional(profiles) else self.batches.start_after(batch, commands)
 
@@ -1088,29 +1135,31 @@ class Study(Graph):
             return self.batches.close_pool(pool)
 
     @_batch_change
-    def add(self, pool, *targets, fresh=False):
+    def add(self, pool, *targets, fresh=False, select=None, include_hidden=False):
         """Plan another batch for an existing allocation. Never submits a job."""
-        if not targets:
+        if not targets and select is None:
             raise Error("Name the results to add")
         root, parts, capacity = self.batches.open_pool(pool)
         partition = parts[root].get("partition")
         with self.edit():
-            plan = self._plan_and_reuse(*targets, fresh=fresh)
+            aim = self._work(targets, select, include_hidden)
+            plan = self._plan_and_reuse(aim, fresh=fresh)
             commands = self._tasks(plan)
             report = {"pool": pool, "batch": None, "operations": commands.order,
                       "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
             self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+            self._about(report, aim, plan)
             requested = [name for k in plan["goals"] if (name := self.producer(k)["name"]) in commands.asked]
             if not commands.order and requested:
                 if queued := self.batches.queued_in(root, commands, requested):
                     return {**report, "operations": sorted(commands.asked), "batch": queued, "state": "already queued"}
-            commands = self.batches.join(commands, named=True)
-            self._restore_inputs(targets)
+            commands = self.batches.join(commands, named=bool(targets))
+            self._restore_inputs(aim)
             if not commands.order:
                 return {**report, "state": "current"}
             engine.check_fit(commands.tasks, capacity)
             self.batches.require_startable(pool, commands)
-            self._mention(report, commands)
+            self._say_waits(report, commands)
         number = parts.next_slot
         folder = engine.addition(root, number)
         self.batches.stage(folder)
@@ -1343,7 +1392,28 @@ class Study(Graph):
             self.bind(renamed(name), copied(run), {p: renamed(c) for p, c in run["because"].items()})
         names = {renamed(r["name"]) for r in rows if r["kind"] != "template"}
         self._require_acyclic(names)
+        self._import_tags(other, prefix, names)
         return names
+
+    def _import_tags(self, other, prefix, names):
+        """Their tags come along under ``prefix/``, because their "final" need not be yours.
+
+        Importing again repeats their choice of data. Once this study has the tag, whether
+        it hides them and what its note says are up to you. What you tagged yourself
+        stays, also with a tag of theirs, because each entry says who made it.
+        """
+        theirs = {f"{prefix}/{tag}": row for tag, row in other.records.tags.items()}
+        for tag, row in theirs.items():
+            here = self.records.tags.get(tag)
+            if here is None or row["about"] and not here["about"]:
+                self.records.put_tag(tag, hidden=(here or row)["hidden"], about=row["about"])
+        for name in names:
+            wanted = {f"{prefix}/{tag}" for tag in other.records.tagged.get(name.removeprefix(f"{prefix}/"), ())}
+            has = {tag for tag, sources in self.records.tagged.get(name, {}).items() if prefix in sources}
+            for tag in wanted - has:
+                self.records.attach(name, tag, prefix)
+            for tag in has - wanted:
+                self.records.detach(name, tag, prefix)
 
     # Looking at results --------------------------------------------------------
 
@@ -1411,14 +1481,13 @@ class Study(Graph):
                     match["cause_batch"] = batch
         return matches
 
-    def _observe(self, report, names, *, progress=None, links=None, states=None, latest=None):
+    def _observe(self, report, names, *, progress=None, links=None, states=None):
         """Report activity separately from stored results. Label gaps with their known cause."""
-        pending = (progress or self.batches.progress()).pending
-        if latest is None:
-            latest = self.batches.state.failures()
+        links = links or Links(self)
+        pending = (progress or self._progress(links)).pending
+        latest = links._once("failures", None, lambda _: self.batches.state.failures())
         if not (pending or latest):
             return
-        links = links or Links(self)
         selected, reasons = {}, []
         for name in names:
             if maker := self.records.makers.get(name):
@@ -1453,6 +1522,10 @@ class Study(Graph):
                     if entry.get("state") == NOT_RUN:
                         entry["state"] = entry["last_outcome"]
 
+    def _progress(self, links):
+        """Read the pools once for each look at the graph, so that one answer cannot contradict itself."""
+        return links._once("progress", None, lambda _: self.batches.progress())
+
     def _reported_states(self, names):
         """Use collected outcomes for missing results in exports and diagnostics."""
         states = self.states(names)
@@ -1460,48 +1533,16 @@ class Study(Graph):
             self._observe({}, names, states=states)
         return states
 
-    def check(self, *names, levels=None):
-        """Check collected results independently of work in progress or failed attempts."""
-        return self._check(names, levels)
-
-    def _check(self, names, levels, *, progress=None):
-        shown = {n: links.known[n] for n, links in self._checked(names, levels)}
-        report = {}
-        self._observe(report, shown, progress=progress, states=shown)
-        return {**self._check_report(shown), **report}
-
-    def trace(self, name, *, levels=None):
-        report = super().trace(name, levels=levels)
+    def trace(self, name=None, *, levels=None, select=None, include_hidden=False, _links=None):
+        report = super().trace(name, levels=levels, select=select, include_hidden=include_hidden, _links=_links)
         if (data := report.get("data")) and (op := self.producer(data)):
-            self._show_work(report, op, [data])
+            self._show_work(report, op, [data], _links)
         return report
 
-    def _select(self, template, state, inputs, name, *, table=False, report):
-        progress = self.batches.progress()
-        latest = self.batches.state.failures()
-        only = None
-        if state in ("pending", "queued", "running"):
-            only = {op for op, work in progress.pending.items() if state in ("pending", work["state"])}
-        if state in ("failed", "blocked"):
-            only = {op for op, entry in latest.items() if ("blocked_by" in entry) == (state == "blocked")}
-        names, ops, states = super()._select(template, state if only is None else None, inputs, name,
-                                            table=table, only=only)
-        selected = [n for op in ops for n in op["outputs"].values()] if table else names
-        self._observe(report, selected, states=states, progress=progress, latest=latest)
-        if state in ("failed", "blocked", NOT_RUN):
-            field = "state" if state == NOT_RUN else "last_outcome"
-            names = [n for n in names if states[n].get(field) == state]
-            keep = {self.records.makers[n][0] for n in names}
-            ops = [op for op in ops if op["name"] in keep]
-            for key in ("failures", "blocked", "pending"):
-                if visible := {n: item for n, item in report.pop(key, {}).items() if n in keep}:
-                    report[key] = visible
-        return names, ops, states
-
     @report_read_errors
-    def table(self, template, *, state=None, inputs=None, name=None, fields=()):
-        """One row per matching operation. Extract JSON fields with OUTPUT:/pointer."""
-        return sweep.table(self, template, state=state, inputs=inputs, name=name, fields=fields)
+    def table(self, template, *, select=None, include_hidden=False, fields=()):
+        """One row per operation of a template with a matching output. Extract JSON fields with OUTPUT:/pointer."""
+        return sweep.table(self, template, select=select, include_hidden=include_hidden, fields=fields)
 
     def read(self, name):
         """The bytes of any data."""
@@ -1532,22 +1573,32 @@ class Study(Graph):
             raise Error(f"{name!r} has no result yet" if not row["path"] else f"{name!r} is missing")
         return str(self.root / row["path"] if row["path"] else self.blobs.checked(key))
 
-    def save(self, folder, names=None, *, check=False):
+    def save(self, folder, names=None, *, check=False, select=None, include_hidden=False):
         """Write results as ordinary files, or ``check`` files written earlier.
 
         Relative folders start at the study directory. To use the caller's
         working directory, pass an absolute path such as ``Path("raw").resolve()``.
         Both modes return the destination in ``report["folder"]``.
 
-        ``names`` lists data, or maps data to file names. Omit it for all
-        command results. The default adds a file suffix when needed.
+        ``names`` lists data, or maps data to file names. Omit them for all command
+        results, or choose some with a condition. ``not_stored_results`` lists what else
+        it matches, such as source files. The default adds a file suffix when needed.
         For each datum, ``files`` gives its filename and ``digests`` the
         expected SHA-256 of the exported bytes, also when checking.
+        A check covers files of hidden results too. ``not_checked`` lists hidden
+        results that have no file there, because a plain save leaves them out.
+        Without ``names``, both modes refuse if a saved result would be the same file as
+        a hidden one, also if the condition does not match that one. A check with a
+        condition that finds no file to compare says ``nothing_checked``.
         """
         folder = self.root / folder  # an absolute folder stays as it is
-        every = names is None
-        if every:
-            names = [n for n in self.names() if self.data(n)["run"] and self.data(n)["kind"] == "file"]
+        aim, others, hidden = Aim([]), [], []
+        if names is None or select is not None:
+            made = {n for n in self.names() if self.data(n)["run"] and self.data(n)["kind"] == "file"}
+            aim = self._only(self._aim(names or (), select, include_hidden, acting=True), made)
+            names = [n for n in aim.names if n in made]
+            others, chosen = [n for n in aim.names if n not in made], set(names)
+            hidden = [n for n in self.names() if n in made and self._hiding(n) and n not in chosen]
         if not isinstance(names, dict):
             names = {n: None for n in names}
         report = {"folder": str(folder), "files": {}, "digests": {}, "differ": [], "missing": [], "not_current": []}
@@ -1574,6 +1625,28 @@ class Study(Graph):
             todo[target] = name, row, key, now
             report["files"][name] = file
             report["digests"][name] = key
+        # A tag must not let another result replace a file, or turn a damaged file into a good one.
+        rivals, absent, matched = {}, [], set(aim.hidden)
+        for name in hidden:
+            row = self.data(name)
+            file = _with_suffix(name, PurePosixPath(self.own_file_name(row) or "").suffix)
+            if (target := folder / file) in todo:
+                other = todo[target][0]
+                raise Error(f"{other!r} and {name!r} would both be the file {file!r}, and a tag hides {name!r} "
+                            f"({', '.join(self._hiding(name))}). Name what to save and give {other!r} another file: "
+                            f"praxic save {report['folder']} {other}=FILE")
+            if check and name in matched:
+                if _is_file_name(file) and target.is_file():
+                    rivals.setdefault(target, []).append((name, row, self.digest_of(row), file))
+                else:
+                    absent.append(name)  # a plain save leaves these out, so nobody can tell if one is lost
+        for target, found in rivals.items():
+            # Hidden results can share a file name. The file is of the one it matches, if any.
+            now = hash_file(target)
+            name, row, key, file = next((one for one in found if one[2] == now), found[0])
+            absent += [n for n, *_ in found if n != name]
+            todo[target] = name, row, key, now
+            report["files"][name], report["digests"][name] = file, key
         states = self.states([name for name, *_ in todo.values()])
         for target, (name, row, key, now) in todo.items():
             if states[name]["state"] not in FINE:
@@ -1588,7 +1661,15 @@ class Study(Graph):
                     shutil.copyfile(self.path(name), target)
                 else:
                     target.write_bytes(self.read(name))
-        return report
+        if select is not None:
+            report["selected"] = len(aim.names)
+        if others and select is not None:
+            report["not_stored_results"] = others
+        if absent:
+            report["not_checked"] = absent
+        if check and select is not None and not todo:
+            report["nothing_checked"] = True
+        return self._mention(report, aim, report["files"])
 
     def show(self, name, *, kind=None):
         """Everything recorded about one piece of data, operation or template."""
@@ -1626,6 +1707,7 @@ class Study(Graph):
         for field in ("path", "lean", "about"):
             if row[field]:
                 result[field] = row[field]
+        result.update(self._tags(name))
         result["digest"] = self.digest_of(row)
         result["used_by"] = sorted(self.records.users.get(name, ()))
         if op:
@@ -1659,13 +1741,14 @@ class Study(Graph):
         if result.get("state") == NOT_RUN:
             result["state"] = result.get("last_outcome", NOT_RUN)
 
-    def status(self):
+    def status(self, *, include_hidden=False):
         """Where the study stands, and what to do next."""
-        bare = [self._brief(row) for name, row in sorted(self.records.data.items())
-                if row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
-        progress = self.batches.progress()
+        links = Links(self)
+        progress, aim = self._progress(links), self._aim((), None, include_hidden, links)
         unreadable, pools = progress.unreadable, progress.pools
-        check = self._check((), None, progress=progress)
+        check, hidden = self._check(aim, links=links), set(aim.hidden)
+        bare = [self._brief(row) for name, row in sorted(self.records.data.items()) if name not in hidden
+                and row["kind"] == "claim" and not row["withdrawn"] and not self.producer(name)]
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
@@ -1807,9 +1890,20 @@ class Study(Graph):
             raise Error(f"{how} the unfinished batches first: {', '.join(p.name for p in active)}")
 
     @_batch_change
-    def drop(self, *names):
-        """Delete the bytes of results. Their place in the graph and their digests stay."""
+    def drop(self, *names, select=None, include_hidden=False):
+        """Delete the bytes of results. Their place in the graph and their digests stay.
+
+        A condition can also match data without a stored result. The report lists them.
+        """
         self._no_batches("Collect")
+        report, aim = {}, Aim([])
+        if select is not None or not names:
+            aim = self._choice(names[0] if names else None, select, include_hidden)
+            stored = {n for n in aim.names if self.data(n)["kind"] != "claim" and self.run_of(n)}
+            names = [n for n in aim.names if n in stored]
+            report["selected"] = len(aim.names)
+            if others := [n for n in aim.names if n not in stored]:
+                report["not_stored_results"] = others
         keys, doomed = {}, set()
         for name in names:
             row = self.data(name)
@@ -1829,7 +1923,7 @@ class Study(Graph):
         for path in map(self.blobs.path, keys):
             size += path.stat().st_size if path.exists() else 0
             path.unlink(missing_ok=True)
-        return {"dropped": list(names), "bytes": size}
+        return self._mention({"dropped": list(names), "bytes": size, **report}, aim, names)
 
     @_batch_change
     def clean(self):

@@ -82,7 +82,7 @@ def json_text(value):
     return json.dumps(value, allow_nan=False)
 
 
-def table(study, template, *, state, inputs, name, fields):
+def table(study, template, *, select, include_hidden, fields):
     spec = study.template_spec(template)
     pointers = {}
     for field in fields:
@@ -94,7 +94,7 @@ def table(study, template, *, state, inputs, name, fields):
             raise Error(f"Invalid JSON pointer in {field!r}. Escape ~ as ~0 and / as ~1")
         pointers.setdefault(port, {})[field] = "/" + path
     report = {}
-    _, ops, states = study._select(template, state, inputs, name, table=True, report=report)
+    _, ops, states = study._select(select, include_hidden, template=template, report=report)
     # A folder can have different members in every operation.
     ports = dict.fromkeys(p for op in ops for p in op["inputs"]) or spec["inputs"]
     columns = ["operation", *("in." + p for p in ports)]
@@ -105,8 +105,9 @@ def table(study, template, *, state, inputs, name, fields):
                 for op in report.get(key, {})}
     if outcomes:
         columns.append("last_outcome")
+    tagged = {p for op in ops for p, result in op["outputs"].items() if study.records.tags_of(result)}
     for p in spec["outputs"]:
-        columns.extend(["out." + p, "state." + p, *pointers.get(p, {})])
+        columns.extend(["out." + p, "state." + p, *(["tags." + p] if p in tagged else ()), *pointers.get(p, {})])
     rows, warnings = [], report.get("warnings", [])
     for op in ops:
         row = dict.fromkeys(columns)
@@ -119,6 +120,8 @@ def table(study, template, *, state, inputs, name, fields):
             row["in." + p] = _cell(study, source, value=spec["inputs"].get(p) == "value")
         for p, result in op["outputs"].items():
             row["state." + p] = states[result]["state"]
+            if p in tagged:
+                row["tags." + p] = " ".join(study.records.tags_of(result)) or None
             if p not in pointers:
                 row["out." + p] = _cell(study, result)
                 continue
@@ -134,7 +137,8 @@ def table(study, template, *, state, inputs, name, fields):
             for field, pointer in pointers[p].items():
                 row[field] = _field(doc, pointer, result)
         rows.append(row)
-    return {"columns": columns, "rows": rows, **({"warnings": warnings} if warnings else {})}
+    return {"columns": columns, "rows": rows, **({"warnings": warnings} if warnings else {}),
+            **{key: report[key] for key in ("selected", "hidden") if key in report}}
 
 
 def strict_json(table):

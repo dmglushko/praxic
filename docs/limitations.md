@@ -286,6 +286,26 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Reusing an operation name** replaces the old operation without warning.
   Its previous results can lose their names. To keep them, use fresh output
   names and a new `--name` or omit `--name` and let Praxic choose one.
+- **Conditions cannot look at result contents, notes or graph relations**, such as
+  every score above 3 or everything that rests on a mesh. Use a table or `affects`
+  to find the names, then tag them.
+- **Templates cannot be tagged.** Tag what they made with `tag TAG -s template:NAME`.
+- **A tag has no history**, author or date. Put the reason in `--about`, or in a claim if
+  results should rest on it.
+- **Tags belong to a name, not to a version.** After a rerun with other inputs, `final` is still
+  there. Check the state, and `save` a version you want to freeze.
+- **Removing an operation leaves the values given inside it**, such as `solve-17.panels`. They
+  show up in views again even if a hidden tag was on the results. Remove them by name.
+- **Notes on imported tags do not follow the other study.** The first one is kept, so that your own is
+  never replaced. Use `tag base/TAG --about` to change it. If you clear it, the next import brings theirs.
+- **A result whose copy you dropped still counts as stored** in `save` and `drop`. Saving it fails, and
+  dropping it again frees nothing. Run it again first.
+- **An imported tag comes back.** If you take one off, the next import puts it on again while the
+  other study has it. Change it there, or use a tag of your own.
+- **A missing copy of a hidden result does not fail `save --check`.** A plain `save` does not write
+  it, and Praxic does not remember whether you saved it before you hid it. `not_checked` names it. Use `--include-hidden` in both if you save hidden results.
+- **Very long conditions are slow.** A thousand `name:` terms take about 7 seconds with 30,000
+  data. Give the names themselves, or tag them.
 - **`verify` checks the whole study.** To review one target, run `check TARGET`
   for freshness and `trace TARGET` for its inputs. Checking stored copies
   still requires `verify` without a target.
@@ -299,8 +319,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Studies in formats 9 and 10** can be read. The first change makes them format 11,
-  which earlier versions refuse, so finish and collect their batches with the
+- **Studies in formats 9, 10 and 11** can be read. The first change makes them format 12,
+  which earlier versions refuse. Finish and collect batches from before format 11 with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
   to keep the input.

@@ -64,6 +64,12 @@ different or unknown partition than the one I asked for, progress that may be ou
 date, and a job whose end is unknown. Such doubts are only raised about what I asked
 for.
 
+**tagged-data**: I can tag data in my own terms without affecting results or
+reuse. Queries, views, and actions can select or filter data by combining my
+tags and Praxic's own states with logical operations. I can mark tags as hidden
+by default in views and override that in any query, and any answer with hidden
+items says so.
+
 **another-agent-continues**: An agent that knows only the study can continue the work.
 No test can decide this. The [field studies](../examples/field_studies/README.md)
 judge it.
@@ -83,8 +89,8 @@ safely now is refused before anything is written, and says why.
 
 ### Adapting and checking runs
 
-**machine-presets**: I can adapt Praxic to a specific machine or cluster, save
-that as a preset and use it in any study.
+**machine-adapters**: If Praxic does not support my machine or cluster, I can write
+an adapter for it without changing Praxic, and use it in any study.
 
 **discover-outputs**: I can run an operation without naming every output file up
 front, and Praxic discovers and records the files it creates or changes.
@@ -95,15 +101,10 @@ fails instead of silently succeeding. This is not the default.
 
 ### Views, safety, and review
 
-**tagged-data**: I can tag data in my own terms without affecting results or
-reuse. Queries, views, and actions can select or filter data by combining my
-tags and Praxic's own states with logical operations. I can mark tags as hidden
-by default in views and override that in any query, and any answer with hidden
-items says so.
+**nothing-disappears**: Everything my runs produced stays findable until I choose to
+remove it, including results that were replaced and files left by failed runs. Those
+never count as current results.
 
-**losses-are-shown**: If a change would make existing results lose their names, I
-see which ones before it happens.
-
-**independent-review**: I can give a reviewer a small copy of selected results
-with the evidence behind them. They can check it without my study, and it says
-what is missing.
+**parts-stand-alone**: I can take any results out of a study, with everything they
+rest on, as a study of their own. Someone can check it, continue it or bring it into
+another study, and it says what is missing.
