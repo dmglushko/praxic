@@ -9,8 +9,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import __version__, sweep, text
+from .graph.changes import DamagedChange
 from .store import Error
-from .study import Text, open_study
+from .study import Text, damaged_report, open_study
 
 PAIRS = """NAME=DATA uses existing data. NAME:=JSON makes new data, e.g. 'device:="RTX 3050"'"""
 
@@ -381,12 +382,15 @@ def _answer(args, opened, *, standalone):
     try:
         read_only = args.command in ("status", "plan", "check", "list", "show", "verify") or (
             args.command == "submit" and args.dry_run)
-        study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
-        batches, study.batches.defer = study.batches, True
-        if args.command == "init":
-            result = {"study": str(study.root)}
+        try:
+            study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
+        except DamagedChange as exc:
+            if args.command != "verify":
+                raise
+            result = damaged_report(exc)
         else:
-            result = args.call(study, args)
+            batches, study.batches.defer = study.batches, True
+            result = {"study": str(study.root)} if args.command == "init" else args.call(study, args)
         code = int(_unhappy(args, result))
     except Error as exc:
         with _output(standalone):

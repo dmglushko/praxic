@@ -162,6 +162,7 @@ Data names take precedence over template names.
 Use explicit data names to drop bytes or withdraw or restore data.
 
 - `praxic verify` checks distinct stored copies and looks for missing sources.
+  Restore damaged numbered changes from a backup. Never delete them to run again.
   `praxic check [NAMES...]` counts data names. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,

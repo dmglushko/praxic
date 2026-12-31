@@ -35,7 +35,7 @@ def on(name, *, host=None):
         yield
 
 
-def interrupted(act, step, functions=None):
+def interrupted(act, step, functions=None, *, keep=None):
     """Do this, but press Ctrl-C right before line number ``step`` in Praxic or contextlib, or in these functions.
 
     Returns None if it got that far, and else how many lines there were.
@@ -57,7 +57,9 @@ def interrupted(act, step, functions=None):
     sys.settrace(trace)
     try:
         act()
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        if keep is not None:
+            keep.append(exc)  # Like a Python prompt that keeps the last exception.
         return None
     finally:
         sys.settrace(before)

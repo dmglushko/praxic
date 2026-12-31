@@ -546,7 +546,13 @@ class Node:
             self.together("open-deleted")
             try:
                 # Always read the original descriptor, even after a transient error.
-                data = start + self.read(path, lambda _: os.pread(source.fileno(), size, len(start)))
+                def finish(_):
+                    data = bytearray(start)
+                    while part := os.pread(source.fileno(), size, len(data)):
+                        data.extend(part)
+                    return data
+
+                data = self.read(path, finish)
                 kept = digest(data) == key
                 self.expect("open", kept, f"{len(data)} other bytes instead of those of the deleted copy")
             except OSError as exc:
@@ -558,6 +564,11 @@ class Node:
 
     def claim(self, study, count):
         """A counter in a plain file, which only stays right if one machine at a time changes it."""
+        def count_now(path):
+            text = path.read_text()
+            self.expect("claim", text.isdecimal(), f"another writer left the counter at {text!r}")
+            return int(text)
+
         counter = study.root / "counter"
         if self.rank == 0:
             counter.write_text("0")
@@ -572,7 +583,7 @@ class Node:
             try:
                 with study.batches.lock():
                     # Opened anew after the claim, so the filesystem has to show the last content.
-                    value = self.read(counter, lambda p: int(p.read_text()))
+                    value = self.read(counter, count_now)
                     time.sleep(0.002)
                     with counter.open("w") as target:
                         target.write(str(value + 1))
@@ -582,7 +593,7 @@ class Node:
             except praxic.Error as exc:
                 self.expect("claim", "Busy" in str(exc) or REPEAT in str(exc), str(exc))
         waits = self.together("claim-done", busy)
-        total = self.read(counter, lambda p: int(p.read_text()))
+        total = self.read(counter, count_now)
         self.expect("claim", total == self.of * count, f"counted to {total}, not {self.of * count}")
         if not any(waits):
             self.unclear.append("claim: no machine ever had to wait for another one. Use more --rounds")

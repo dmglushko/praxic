@@ -303,6 +303,14 @@ class CommandLine(StudyCase):
         self.call("value", "x/a.device", '"updated"')
         self.assertEqual(self.call("read", "b.device"), "second")
 
+    def test_verify_reports_a_change_that_prevents_opening(self):
+        self.study.value("x", 1)
+        path = self.study.records.files.path(1)
+        path.write_bytes(b"short")
+        self.assertFalse(self.call("verify", code=1)["intact"])
+        self.assertIn("backup", self.text("verify", code=1))
+        self.assertIn("damaged", self.call("status", code=2)["error"])
+
     def test_verify_finds_a_damaged_copy(self):
         self.solver()
         self.text("run")

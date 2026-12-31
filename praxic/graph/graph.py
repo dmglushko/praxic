@@ -11,13 +11,12 @@ import re
 import time
 from collections import defaultdict
 from collections.abc import Mapping
-from contextlib import contextmanager
 from difflib import get_close_matches
 from fnmatch import fnmatchcase
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
-from ..store import Blobs, Digests, Error, digest, dumps, report_read_errors
+from ..store import Blobs, Digests, Error, block, digest, dumps, report_read_errors
 from .links import Links
 from .records import TEMPLATE, Records, change, consistent, split
 
@@ -76,7 +75,7 @@ class Graph:
         self.digests = Digests(self.home / "digests.json")
         self._specs = {}  # {command: the same, parsed}
 
-    @contextmanager
+    @block
     def edit(self, *, pretend=False):
         """Keep all changes in the block, or none.
 

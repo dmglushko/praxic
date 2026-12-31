@@ -379,9 +379,17 @@ class Storage(StudyCase):
         self.study.value("x", 0)
         for step in range(1, 1000):
             with praxic.open_study(self.root) as s:
-                finished = interrupted(lambda step=step: s.value("mine", step), step, {"__exit__"})
-                self.study.value("x", step)
+                held = []
+                finished = interrupted(lambda step=step: s.value("mine", step), step, {"__exit__"}, keep=held)
+                with on("writer"), mock.patch.object(changes, "COURTESY", 0):
+                    self.study.value("x", step)
                 self.assertEqual(s.read("x"), str(step).encode(), step)
+                with s.edit():
+                    s.value("left", step)
+                    held.clear()
+                    s.value("right", step)
+                for name in ("left", "right"):
+                    self.assertEqual(self.study.read(name), str(step).encode(), step)
                 if finished is not None:
                     self.assertGreater(finished, 0)
                     return
@@ -487,3 +495,144 @@ class Storage(StudyCase):
             node.links(5)
         self.assertEqual(node.retries, 3)
         self.assertGreater(node.waited, 0)
+
+    def test_bad_reads_after_a_lost_reply_or_a_lost_race(self):
+        s, link, read = self.study, os.link, changes._bytes
+        for race in (False, True):
+            with self.subTest(race=race), praxic.open_study(self.root) as other:
+                target = s.records.files.path(s.records._number + 1)
+                failures = []
+
+                def reply(source, path, race=race, failures=failures, target=target, **options):
+                    if path != target or failures:
+                        return link(source, path, **options)
+                    if race:
+                        with mock.patch.object(os, "link", link), on("writer"), mock.patch.object(changes, "COURTESY", 0):
+                            other.value("theirs", 1)
+                        failures.extend(range(3))
+                        raise FileExistsError
+                    link(source, path, **options)
+                    failures.extend(range(3))
+                    raise OSError(errno.EIO, "reply lost")
+
+                def briefly(path, failures=failures, target=target):
+                    if path == target and failures:
+                        failures.pop()
+                        return b"cut off"
+                    return read(path)
+
+                with mock.patch.object(os, "link", reply), mock.patch.object(changes, "_bytes", briefly):
+                    if race:
+                        s.value("next", 2)
+                        self.assertEqual(s.read("theirs"), b"1")
+                    else:
+                        with self.assertRaises(Unclear):
+                            s.value("mine", 1)
+                self.assertFalse(failures)
+                self.assertEqual(other.read("mine"), b"1")
+                s.names()
+
+    def test_verify_reports_a_damaged_base_or_last_change(self):
+        s = self.study
+        s.value("x", 1)
+        for number in (0, 1):
+            path = s.records.files.path(number)
+            data = path.read_bytes()
+            for bad in (data[:-1], b"?" + data[1:], b""):
+                with self.subTest(number=number):
+                    path.write_bytes(bad)
+                    try:
+                        report = s.verify()
+                        self.assertFalse(report["intact"])
+                        self.assertEqual(report["damaged"][0]["copy"], str(path))
+                    finally:
+                        path.write_bytes(data)
+
+    def test_a_transient_stat_during_a_turn_or_a_check_for_news(self):
+        s, stat = self.study, Path.stat
+        for code in (errno.ESTALE, errno.EIO):
+            paths = {s.records.files.directory}
+
+            def briefly(path, paths=paths, code=code, **options):
+                if path in paths:
+                    paths.remove(path)
+                    raise OSError(code, "try again")
+                return stat(path, **options)
+
+            with mock.patch.object(Path, "stat", briefly):
+                s.value("x", code)
+                self.assertFalse(paths)
+                paths.add(s.records.files.path(s.records._number + 1))
+                self.assertFalse(s.records.overtaken())
+                self.assertFalse(paths)
+
+    def test_recovery_names_the_damaged_private_copy_to_remove(self):
+        s = self.study
+        aside = s.home / "aside" / "lost" / ("a" * 64)
+        aside.parent.mkdir(parents=True)
+        aside.write_text("bad")
+        link = os.link
+
+        def protected(src, dst, **options):
+            if src == aside:
+                raise PermissionError
+            return link(src, dst, **options)
+
+        with mock.patch.object(os, "link", protected), self.assertRaises(Error) as caught:
+            s.clean()
+        self.assertIn(f"remove {aside}", str(caught.exception))
+        self.assertTrue(aside.exists())
+
+    def test_the_two_node_check_finishes_short_reads(self):
+        from tests.two_nodes import Node
+
+        node = Node(self.root, 0, 1, True)
+        read = os.pread
+
+        def together(what, value=None):
+            if what == "open-reading":
+                self.study.value("large-copy", "new")
+                self.study.clean()
+            return [value]
+
+        node.together = together
+        with mock.patch.object(os, "pread", lambda fd, size, offset: read(fd, min(size, 65536), offset)):
+            node.open(self.study)
+
+    def test_the_two_node_check_refuses_an_empty_counter_immediately(self):
+        from tests.two_nodes import Node
+
+        node = Node(self.root, 0, 1, True)
+        node.together = lambda what, value=None: [value]
+        read, seen = Path.read_text, []
+
+        def empty(path, *args, **kwargs):
+            if path.name == "counter" and not seen:
+                seen.append(True)
+                return ""
+            return read(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", empty), self.assertRaisesRegex(SystemExit, "counter"):
+            node.claim(self.study, 1)
+        self.assertEqual(node.retries, 0)
+
+    def test_interrupting_a_look_inside_a_savepoint_preserves_the_interrupt(self):
+        s = self.study
+        with self.assertRaises(KeyboardInterrupt), s.edit():
+            s.value("left", 1)
+            with s.edit(pretend=True), s.looking():
+                raise KeyboardInterrupt
+        self.assertNotIn("left", s.names())
+
+    def test_catching_an_interrupt_cannot_publish_half_an_edit(self):
+        s = self.study
+        with self.assertRaisesRegex(Error, "interrupted"), s.edit():
+            s.value("left", 1)
+            try:
+                with s.looking():
+                    raise KeyboardInterrupt
+            except KeyboardInterrupt:
+                pass
+            s.value("right", 2)
+        with praxic.open_study(self.root) as other:
+            self.assertEqual(other.names(), [])

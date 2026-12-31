@@ -13,14 +13,14 @@ import shutil
 import tempfile
 import time
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
 from .. import machine
 from ..graph.records import NeedsClaim, claimed, takeover
-from ..store import Error, Unclear, hash_file
+from ..store import Error, Unclear, block, hash_file
 from . import engine, failures, slurm
 from .pools import Pool, poll, submitting
 from .state import State
@@ -135,7 +135,7 @@ class Batches:
                 self.state.records.refresh(now=True)
         self.state.records.fence = key
 
-    @contextmanager
+    @block
     def lock(self, *, wait=False, only=None, confirmed=False):
         """Change pools or stored copies, as the only one on any machine."""
         records = self.state.records
@@ -156,7 +156,7 @@ class Batches:
                     self._unclaim(key)  # An interrupt can come right before we did that.
                 raise
 
-    @contextmanager
+    @block
     def looking(self):
         """Do the same without a claim, as long as there is nothing to change. Otherwise raises ``NeedsClaim``.
 
@@ -272,6 +272,7 @@ class Batches:
     def _restore(self, path, name):
         """Publish the copy before removing its private name. Either step can be repeated."""
         target = self.home / "blobs" / name
+        target.parent.mkdir(exist_ok=True)
         with suppress(FileNotFoundError):
             try:
                 os.link(path, target)
@@ -289,7 +290,8 @@ class Batches:
                         shutil.copyfileobj(source, out)
                         os.fchmod(out.fileno(), 0o444)
                     if not name.startswith(".new-") and hash_file(temp) != name:
-                        raise Error(f"Cannot restore {path}. The copy has the wrong contents")
+                        raise Error(f"The private copy has the wrong contents. Restore it from a backup or "
+                                    f"remove {path} and run again")
                     os.replace(temp, target)
                 finally:
                     Path(temp).unlink(missing_ok=True)
@@ -405,7 +407,7 @@ class Batches:
         """Only a successful mkdir makes this folder ours to clean up."""
         self._new = batch, batch.stat()
 
-    @contextmanager
+    @block
     def starting(self):
         """If the block fails or is interrupted, its new pool holds up nobody, not even in this process."""
         self._new = None
@@ -1103,7 +1105,7 @@ class Batches:
         finally:
             self._delivered.clear()
 
-    @contextmanager
+    @block
     def delivering(self):
         """What the block delivers counts once the claim is given back. An ``Error`` tells its caller too."""
         self.forget_delivery()

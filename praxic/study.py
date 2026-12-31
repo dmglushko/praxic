@@ -7,7 +7,6 @@ import secrets
 import shlex
 import shutil
 import time
-from contextlib import contextmanager
 from functools import partial, wraps
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
@@ -29,8 +28,19 @@ from .graph import (
     on_latest,
     split,
 )
+from .graph.changes import DamagedChange
 from .graph.records import ATTEMPTS, _again
-from .store import Error, Unclear, argument, copy_file, digest, dumps, hash_file, report_read_errors
+from .store import (
+    Error,
+    Unclear,
+    argument,
+    block,
+    copy_file,
+    digest,
+    dumps,
+    hash_file,
+    report_read_errors,
+)
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, Outdated, summarize
 from .workflow.pools import submitter
@@ -44,6 +54,13 @@ _REDIRECTION = re.compile(r"[0-9]*(?:>|>>|<|<<|<<<|<<-|<>|>\||[<>]&(?:[0-9]+|-)?
 
 def open_study(root=".", *, create=False, read_only=False):
     return Study(root, create=create, read_only=read_only)
+
+
+def damaged_report(exc):
+    """What verify can tell when a damaged change prevents reading the graph."""
+    return {"intact": False, "complete": False, "checked": 0, "deleted": [],
+            "damaged": [{"data": f"change {exc.path.name}", "copy": str(exc.path)}],
+            "sources": {}, "missing_sources": {}}
 
 
 def _arguments(command):
@@ -936,7 +953,7 @@ class Study(Graph):
             self.batches.hand_over()
         return {**report, "current": state["current"], "problems": state["problems"]}
 
-    @contextmanager
+    @block
     def _batch_lock(self, *, wait=False, only=None, confirmed=False, look=False):
         """Change batches and stored copies. ``look`` finds out if there is anything to change."""
         if self.read_only:
@@ -1803,6 +1820,14 @@ class Study(Graph):
 
     def verify(self):
         """Check stored digests and the presence of declared source files."""
+        # Checking the latest change can itself find damage before we can look at the graph.
+        try:
+            with self.looking():
+                return self._verify()
+        except DamagedChange as exc:
+            return damaged_report(exc)
+
+    def _verify(self):
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
         sources, missing = {}, {}
         for name in self.names():
@@ -1824,7 +1849,8 @@ class Study(Graph):
                 damaged.append({"data": name, "copy": str(path)})
         gaps, wrong = self.records.problems_on_disk()
         if wrong is not None:
-            damaged.append({"data": f"change {wrong}, or the one before", "copy": str(self.records.files.path(wrong))})
+            what = f"change {wrong}, or the one before" if wrong else "change 0"
+            damaged.append({"data": what, "copy": str(self.records.files.path(wrong))})
         return {"intact": not damaged, "complete": not deleted and not missing and not gaps,
                 **({"missing_changes": gaps} if gaps else {}),
                 "checked": len(copies) - len(deleted), "damaged": damaged, "deleted": deleted,

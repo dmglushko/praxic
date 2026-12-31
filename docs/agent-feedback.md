@@ -9,11 +9,16 @@ which system call failed. The implementation agent reproduced both kinds of fail
 with test doubles and checked recovery after interruptions. The reviewer then ran
 `4dcc353` on two real BeeGFS nodes. All 16 checks passed twice. Two other runs stopped
 when the test itself could not read a new link. Each machine now reports how often
-it retried a read and how long it waited.
+it retried a read and how long it waited. All five runs on `8237733` passed, three
+between compute nodes and two between a login node and a compute node. The test
+retried one read in all, after 0.02 seconds.
 
 A further review found that interrupting Python's context manager cleanup could leave
 all later reads stale. Interrupting every line of a value change reproduced this at
 12 of 722 points. After the fix the same sweep found none on Python 3.11 and 3.14.
+Keeping the exception alive at a Python prompt exposed a second problem. Releasing it
+during the next edit could roll back that edit's transaction. Praxic now finishes cleanup
+before returning control to the prompt, even if the traceback stays alive.
 The review also found that Linux could refuse to restore another user's read-only
 copy by hard link. A test now simulates that refusal and interrupts the fallback copy.
 

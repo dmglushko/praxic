@@ -8,6 +8,7 @@ import re
 import secrets
 import tempfile
 import time
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
@@ -27,6 +28,37 @@ class Conflict(Error):
 
 class Unclear(Error):
     """The change was saved or may have been, so look at the study before you try again."""
+
+
+def block(method):
+    """Like contextmanager, but finish cleanup even if Ctrl-C interrupts contextlib itself."""
+    @wraps(method)
+    def enter(*args, **kwargs):
+        return _Block(method(*args, **kwargs))
+    return enter
+
+
+class _Block:
+    _manage = staticmethod(contextmanager(lambda body: body))
+
+    def __init__(self, body):
+        self.body = body
+        self.manager = self._manage(body)
+
+    def __enter__(self):
+        try:
+            return self.manager.__enter__()
+        except BaseException:
+            self.body.close()
+            raise
+
+    def __exit__(self, *error):
+        # Protect the first line too. A separate try line can itself be interrupted.
+        try: return self.manager.__exit__(*error)  # noqa: E701
+        finally:
+            # A prompt can keep the traceback alive until the middle of the next edit.
+            # Close the generator now, while its transaction and counters are still ours.
+            self.body.close()
 
 
 def report_read_errors(query):

@@ -31,11 +31,11 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, suppress
 from pathlib import Path
 
 from .. import machine
-from ..store import Conflict, Error, Unclear
+from ..store import Conflict, Error, Unclear, block
 from .changes import PATIENCE, SINCE, Changes, incomplete
 
 # How to get from each format to the next, for example {13: "CREATE TABLE tag (...) STRICT"}.
@@ -205,7 +205,7 @@ class _Memory(sqlite3.Connection):
     def executescript(self, sql):
         raise AssertionError("Use execute() for each statement, so that others can repeat it")
 
-    @contextmanager
+    @block
     def writable(self):
         """Allow writes that ``written`` does not list."""
         super().execute("PRAGMA query_only = OFF")
@@ -377,7 +377,7 @@ class Records:
     def _catch_up(self):
         """Apply what others changed. Afterwards this is a state that the study really had."""
         if self._number is None:
-            if not self.files.path(0).exists() and self._old == self.files.old_stamp():
+            if not self.files.exists(0) and self._old == self.files.old_stamp():
                 return
             self._open()
         while self._number is not None and (change := self.files.read(self._number + 1)):
@@ -454,9 +454,9 @@ class Records:
     def overtaken(self):
         """Whether someone changed the study since the state that we look at."""
         self._look_again()
-        return self._number is not None and self.files.path(self._number + 1).exists()
+        return self._number is not None and self.files.exists(self._number + 1)
 
-    @contextmanager
+    @block
     def looking(self):
         """See one state of the graph in the whole block. Only ``edit`` can move on to a newer one."""
         self.refresh()
@@ -470,7 +470,7 @@ class Records:
 
     # Change -----------------------------------------------------------------
 
-    @contextmanager
+    @block
     def edit(self, *, pretend=False, ask=False, claiming=False, unclaimed=False):
         """Keep all changes in the block, or none. Blocks can nest. ``pretend`` always undoes them.
 
@@ -483,15 +483,16 @@ class Records:
             if not pretend:
                 yield
                 return
-            written = len(db.written)
-            db.execute("SAVEPOINT pretend")
-            try:
-                yield
-            finally:
-                db.execute("ROLLBACK TO pretend")
-                db.execute("RELEASE pretend")
-                del db.written[written:]
-                self._load()
+            with self._interruptible():
+                written = len(db.written)
+                db.execute("SAVEPOINT pretend")
+                try:
+                    yield
+                finally:
+                    db.execute("ROLLBACK TO pretend")
+                    db.execute("RELEASE pretend")
+                    del db.written[written:]
+                    self._load()
             return
         if self.read_only:
             raise Error("This study was opened read-only")
@@ -500,25 +501,25 @@ class Records:
         with self._interruptible(), self._outermost(ask, claiming, pretend, unclaimed):
             yield
 
-    @contextmanager
+    @block
     def _interruptible(self):
         """An interrupt can come between any two steps, so what is in memory proves nothing after it."""
         depth, calls, attempt = self._depth, self._calls, self._attempt
+        nested = self.db.in_transaction
         try:
             yield
         except BaseException as exc:
             if not isinstance(exc, Exception):
-                # contextlib can close an abandoned inner generator after its caller has already
-                # unwound. It must never put the caller back inside a finished block.
-                self._depth = min(self._depth, depth)
-                self._calls = min(self._calls, calls)
-                self._attempt = min(self._attempt, attempt)
-                self._unsure, self.only_look = True, False
-                self.db.leave()
-                self.files.let_go()
+                self._depth, self._calls, self._attempt = depth, calls, attempt
+                self._unsure = True
+                # Only the outer edit owns the transaction, its savepoints and its lock.
+                if not nested:
+                    self.only_look = False
+                    self.db.leave()
+                    self.files.let_go()
             raise
 
-    @contextmanager
+    @block
     def _outermost(self, ask, claiming, pretend, unclaimed):
         db = self.db
         with ExitStack() as turn:
@@ -536,6 +537,8 @@ class Records:
                     # The reason may be gone, for example a copy that others have replaced and deleted.
                     raise Conflict(f"Another machine changed this study in the meantime. Nothing of this change "
                                    f"was saved. Try again. On the older state it failed because: {exc}") from exc
+                if self._unsure:
+                    raise Error("This edit was interrupted. Nothing was saved. Repeat the whole edit")
                 if len(db.written) > steps and not pretend:
                     if self.only_look and not unclaimed:
                         raise NeedsClaim
@@ -681,7 +684,7 @@ class Records:
         """
         while self._number is None:
             with self.files.without_older_versions():
-                if not self.files.path(0).exists() and self._old == self.files.old_stamp():
+                if not self.files.exists(0) and self._old == self.files.old_stamp():
                     self._save_base()
             self.refresh(now=True)
         if self._finished:
@@ -959,6 +962,6 @@ def consistent(cls):
         return look
 
     for name, method in list(vars(cls).items()):
-        if not name.startswith("_") and name not in ("close", "edit") and inspect.isfunction(method):
+        if not name.startswith("_") and name not in ("close", "edit", "verify") and inspect.isfunction(method):
             setattr(cls, name, wrap(method))
     return cls

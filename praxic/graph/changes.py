@@ -32,11 +32,11 @@ import sqlite3
 import struct
 import tempfile
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, suppress
 from pathlib import Path
 
 from .. import machine
-from ..store import Error, Unclear
+from ..store import Error, Unclear, block
 
 LOCK_TIMEOUT = 30  # seconds to wait for other processes on this machine
 COURTESY = 10  # seconds to let another machine finish a change that is hard to repeat
@@ -48,8 +48,12 @@ _REFUSED = {errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EROFS, errno.ENAMETO
 _NO_LOCKS = {errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL}
 
 
-class _Damaged(Error):
-    """A complete change whose contents disagree with its checksum."""
+class DamagedChange(Error):
+    """The contents still disagree with the checksum or header after repeated reads."""
+
+    def __init__(self, path):
+        self.path = path
+        super().__init__(f"Change {path.name} is damaged. Restore {path} from a backup")
 
 
 class Changes:
@@ -77,8 +81,8 @@ class Changes:
         """Return the id and contents. A short read can look like damage or even another id."""
         for attempt in range(3):
             data = _bytes(path)
-            if not data:
-                return None, data
+            if data is None:
+                return None, None
             if path.name == "0":
                 # The base has no checksum. Its SQLite header gives the length in pages.
                 page = int.from_bytes(data[16:18], "big")
@@ -92,7 +96,7 @@ class Changes:
             if attempt < 2:
                 machine.look_again(path.parent)
                 time.sleep(0.02)
-        raise _Damaged(f"Change {path.name} is damaged. Restore {path} from a backup")
+        raise DamagedChange(path)
 
     def _read(self, number, *, expected=False):
         """A missing file is normal beyond the last change. Empty bytes never are."""
@@ -102,8 +106,8 @@ class Changes:
             key, data = self._checked(path)
             if data is None and not expected and _stamp(path) is None:
                 return None
-            if not data:
-                raise OSError("the file is empty" if data == b"" else "the file is not visible")
+            if data is None:
+                raise OSError("the file is not visible")
             return data, key
 
         return self._patient(number, read)
@@ -121,6 +125,10 @@ class Changes:
                                 "check the study for an incomplete copy") from None
                 self.look_again(number)
                 time.sleep(0.02)
+
+    def exists(self, number):
+        """A missing name is normal. An error from stat calls for another look."""
+        return self._patient(number, lambda: _stamp(self.path(number))) is not None
 
     def base(self, *, expected=False):
         """(what the study started with, its id), or None."""
@@ -208,14 +216,17 @@ class Changes:
 
     def damaged(self, last, missing=()):
         """The first change up to ``last`` that cannot be read, or that does not follow the one before. Or None."""
-        before = None if 0 in missing else self.base(expected=True)[1]
+        try:
+            before = None if 0 in missing else self.base(expected=True)[1]
+        except DamagedChange:
+            return 0
         for number in range(1, last + 1):
             if number in missing:
                 before = None
                 continue
             try:
                 change = self.read(number, expected=True)
-            except _Damaged:
+            except DamagedChange:
                 return number
             if before and change["after"] != before:
                 return number
@@ -276,10 +287,10 @@ class Changes:
         If not, someone else was faster. An ``Error`` means that nothing was saved, but ``Unclear``
         means that it may have been.
         """
-        if self._patient(number + 1, lambda: _stamp(self.path(number + 1))):
+        if self.exists(number + 1):
             deadline = time.monotonic() + PATIENCE
             while time.monotonic() < deadline:
-                if self._patient(number, lambda: _stamp(self.path(number))):
+                if self.exists(number):
                     return None, None
                 self.look_again(number)
                 time.sleep(0.02)
@@ -328,7 +339,7 @@ class Changes:
             else:
                 try:
                     found = self._who(path)
-                except _Damaged as exc:
+                except DamagedChange as exc:
                     raise Unclear(f"The link succeeded but its contents could not be confirmed. {exc}") from None
                 if found and found != key:
                     raise Error(f"Two machines got the same change number {path.name}, so this filesystem does not "
@@ -337,8 +348,13 @@ class Changes:
             deadline = time.monotonic() + PATIENCE * taken
             while True:
                 machine.look_again(path.parent)
-                if winner := self._who(path):
-                    return winner == key
+                try:
+                    if winner := self._who(path):
+                        return winner == key
+                except DamagedChange:
+                    if doubt or not taken:
+                        raise Unclear(f"Cannot confirm the contents of {path}. Check the study before you try again") from None
+                    # Another writer got the name. Wait for its contents to become visible.
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.02)
@@ -354,7 +370,7 @@ class Changes:
 
     # Wait for each other ------------------------------------------------------
 
-    @contextmanager
+    @block
     def lock(self, what, *, timeout=LOCK_TIMEOUT, wait=False):
         """Let processes on this machine take turns, so they do not overtake each other.
 
@@ -387,13 +403,13 @@ class Changes:
         for turn in self._turns:
             turn.close()
 
-    @contextmanager
+    @block
     def turn(self, *, ask=False):
         """Change the study while no other process here does. ``ask`` other machines to wait too.
 
         Asking is a courtesy that saves work. Nobody waits long for it, and nothing relies on it.
         """
-        place = self.directory if self.directory.exists() else self.home
+        place = self.directory if self._patient(0, lambda: _stamp(self.directory)) else self.home
         if not os.access(place, os.W_OK):
             raise Error(f"Cannot change this study, because {place} is not writable")
         with self.lock("graph"):
@@ -463,7 +479,7 @@ class Changes:
             finally:
                 source.close()
 
-    @contextmanager
+    @block
     def without_older_versions(self):
         """Hold the locks that SQLite takes on ``study.db``, so an older Praxic here cannot be half way."""
         try:

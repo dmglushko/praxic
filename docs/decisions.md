@@ -749,6 +749,11 @@ On 31 December 2026 the first two-node check on BeeGFS found two more constraint
   checking it there first if needed. This keeps read-only files protected. Revisit this
   if copying large files or looking for private names on every pool check becomes costly.
 
+Finish an interrupted block before the next call. A Python prompt can keep an exception
+alive and release it during the next edit. Leaving cleanup to the generator's eventual
+destruction then rolls back the wrong transaction. Revisit the wrapper if Python starts
+closing these generators immediately on every exit.
+
 A plan can also go stale without a change to the records. Check the source files again
 before reserving work. If the results requested, the runs to reuse or the commands changed,
 start again. After ten attempts ask the caller to retry. Waiting indefinitely made a submission
