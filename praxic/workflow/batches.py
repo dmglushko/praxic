@@ -123,7 +123,9 @@ class Batches:
             self._check_old()
 
     def _check_old(self):
-        if old := [*self._old(), *self.state.owners(), *self.unreported()]:
+        # Numbered studies carry archived notices through the upgrade.
+        unread = [] if self.state.records.in_changes else self.unreported()
+        if old := [*self._old(), *self.state.owners(), *unread]:
             raise Error(f"An older version of Praxic still has work here: {', '.join(old)}. "
                         "Collect it with the version that submitted it before changing the study")
 

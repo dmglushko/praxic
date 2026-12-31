@@ -840,6 +840,9 @@ class _Queue:
             path = folder / target
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.worker.blobs.path(key), path)
+            if target == task["program"]:
+                path.chmod(0o755)
+            staged[target] = history.stamp(path)
             if hash_file(path) != key:
                 raise Error(f"The stored copy of {target} is damaged")
         for target in task["outputs"].values():
@@ -851,7 +854,6 @@ class _Queue:
         argv = [fill(part, {**task["names"], **words}) for part in task["argv"]]
         if program in task["stage"]:
             program = str(folder / program)
-            os.chmod(program, 0o755)
         argv[0] = program
         checksum = self._program_digest(program)
         need = task["resources"]
@@ -879,7 +881,6 @@ class _Queue:
                 shutil.which("srun") or "srun", f"--nodes={need['nodes']}", f"--ntasks={need['nodes'] * need['ranks']}",
                 f"--ntasks-per-node={need['ranks']}", f"--cpus-per-task={cores}", *argv,
             ]
-        staged.update((file, history.stamp(folder / file)) for file in task["stage"])
         log = self.batch / "logs" / f"{self.index[name]}-{self.worker.id}"
         outcome = runner.execute(
             self.worker.control, argv=argv, folder=str(folder), env=environment,

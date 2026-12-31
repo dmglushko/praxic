@@ -432,6 +432,8 @@ a takeover can no longer remove the addition that another process made in its pl
 Format 17 (2026-12-31) adds [run history](#r72-keep-run-history-apart-from-reuse-2026-12-31).
 Batch format 14 records the names and file budget the worker received.
 Finish earlier work with its own version before changing the study.
+Format 16 already records archived failures in numbered changes, so the new
+version can acknowledge them without running an older worker.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -1218,8 +1220,8 @@ a private name that no input, proof or plan looks up.
 
 A successful command can be reused even after changing its inputs back.
 Until `clean` releases it from reuse, protect its outputs. Then count
-them with the other files left by commands. Keep 1 GiB per study by
-default, enough for small checkpoints but bounded even after many failures.
+them with the other files left by commands. Keep 15 GiB per study by
+default to allow larger checkpoints while bounding space after many failures.
 Drop a file larger than the budget first, then the oldest files by collection
 order, so one core dump cannot evict everything else. Revisit the default
 after measuring checkpoint sizes in field studies.
@@ -1239,6 +1241,11 @@ several commands and still be owed to another caller.
 Things we talked about and left for later on purpose, with the worry behind them.
 Remove an entry when it is decided, and add a decision if it needs one.
 
+- **Local worker killed during a command** (2026-12-31). The surviving runner
+  cleans up scratch without the worker's input list or shared file allowance.
+  Passing those across processes and coordinating receipts needs a separate
+  change to the runner protocol. Use `cancel` and save critical files separately.
+  Revisit when we change how local workers recover from termination.
 - **Peak space before collection** (2026-12-31). A worker caps the files it
   keeps per batch, but several workers can finish before collection.
   A global reservation would put coordination on the command path and

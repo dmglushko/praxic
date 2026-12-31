@@ -939,6 +939,7 @@ praxic history --limit 536870912       # keep up to 512 MiB, trim now
 praxic history --remove 7              # use the number printed by history
 ```
 
+History omits judgments, Lean proofs, work that never started and runs from before format 17.
 Name a step or any result it made, even one you removed. Each row describes
 one execution, oldest collected first. It gives the time, state, inputs,
 log and paths for reading or copying files. JSON includes the command's
@@ -974,13 +975,15 @@ Copy a file you need before another agent lowers the limit or starts more work.
 Collect a pool to see its attempts. A path into a running pool can move
 when collection archives it. Ask for history again.
 
-The default is **1 GiB per study**. `study.history(limit=0)` drops nonempty
+The default is **15 GiB per study**. `study.history(limit=0)` drops nonempty
 private files and keeps the records and logs. Successful outputs are protected
 while available for reuse, even if a different run replaced them. `clean`
 releases unbound runs from reuse. Their files then share the limit with
 partial outputs, checkpoints and other regular files left in scratch.
 `used` counts file lengths in bytes, even for sparse files and equal copies.
 It excludes logs, records, sources, current results and reusable copies.
+A detached process that keeps writing can exceed the limit until the next trim,
+so wait for all writers before the command exits.
 
 Each worker skips files beyond its allowance for that batch. On collection,
 a file larger than the study limit goes first. Then the oldest collected
@@ -1117,7 +1120,8 @@ In Python: `study.extract("/tmp/review", ["safe"])`.
 no recorded ID. Stop edits and new work in all studies, including nested
 ones. Keep both versions installed separately. Reading a study in formats 9 to 16 leaves
 it unchanged. The first write upgrades it to format 17. Older workers cannot run
-the new batches (format 14). History starts with new executions. An upgrade
+the new batches (format 14). You can acknowledge an already archived format 16
+failure with `praxic collect ID` in the new version. History starts with new executions. An upgrade
 cannot reconstruct earlier bindings or recover deleted files. Use the original checkout for studies from the
 separate machine adapter, decision and shared study prototypes.
 

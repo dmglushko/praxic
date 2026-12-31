@@ -50,7 +50,7 @@ CREATE TABLE attempt (
     entry TEXT NOT NULL,
     bytes INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX retained ON attempt (id) WHERE bytes > 0;
+CREATE INDEX retained ON attempt (id) WHERE bytes >= 0;
 CREATE TABLE retention (id INTEGER PRIMARY KEY CHECK (id = 1), budget INTEGER NOT NULL) STRICT;
 CREATE TABLE disposal (token TEXT PRIMARY KEY) STRICT
 """}

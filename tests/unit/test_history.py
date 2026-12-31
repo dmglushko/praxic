@@ -20,6 +20,129 @@ def data(run, file="out-o"):
 
 
 class History(EngineCase):
+    def test_format_16_archived_failure_can_be_acknowledged(self):
+        folder = self.root / "previous"
+        with patch.object(records, "VERSION", 16), patch.object(records, "STEPS", {}), \
+                patch.object(history, "collect"), patch.object(history, "trim"), patch.object(history, "dispose"):
+            with praxic.open_study(folder, create=True) as old:
+                old.template("t", ["sh", "-c", "exit 1"], outputs=["o"])
+                old.use("t", name="work")
+                old.batches.defer = True
+                old.run()
+                pool, = old.batches.unreported()
+        with praxic.open_study(folder) as study:
+            self.assertEqual(study.records.version, 16)
+            self.assertIn(f"praxic collect {pool}", study.status()["next"])
+            self.assertIn("work", study.collect(pool)[pool]["failed"])
+            self.assertFalse(study.batches.unreported())
+            study.value("new", 1)
+        with praxic.open_study(folder) as study:
+            self.assertEqual(study.records.version, 17)
+            self.assertFalse(study.batches.unreported())
+
+    def test_bad_argument_leaves_no_staged_file_in_history(self):
+        s = self.study
+        s.file(self.write("src", "input"))
+        s.template("make", ["sh", "-c", "printf '\\000' > {o}"], outputs=["o"])
+        s.use("make", name="m", outputs={"o": "made"})
+        s.template("t", "echo {x:path} {y:value} {o}", outputs=["o"])
+        s.use("t", name="work", inputs={"x": "src", "y": "made"})
+        self.assertIn("not text", s.run()["failed"]["work"]["error"])
+        self.assertFalse(list((s.home / "kept").glob("*")))
+
+    def test_default_limit(self):
+        self.assertEqual(self.study.history()["limit"], 15 << 30)
+
+    def test_open_writer_can_grow_an_empty_file_after_collection(self):
+        s = self.study
+        self.commands("touch extra {o}", 1)
+        writers = []
+        chmod = Path.chmod
+
+        def opened(path, mode):
+            if path.name == "extra":
+                writers.append(self.enterContext(path.open("ab")))
+            return chmod(path, mode)
+
+        with patch.object(Path, "chmod", opened):
+            s.run()
+        writers[0].write(b"more")
+        writers[0].flush()
+        self.assertEqual(s.history("unrelated")["used"], 4)
+        self.assertEqual(s.history(limit=3)["runs"][0]["files"]["extra"]["reason"], "limit")
+
+    def test_read_only_folder(self):
+        self.commands("mkdir sub; echo ok > sub/file; chmod 555 sub; touch {o}", 1)
+        self.study.run()
+        self.assertEqual(data(self.study.history()["runs"][0], "sub/file"), b"ok\n")
+
+    def test_failed_save_returns_space_and_trim_keeps_empty_files(self):
+        s = self.study
+        s.history(limit=2)
+        self.commands("touch empty {o}; echo a > first; echo b > second", 1)
+        keep = history._keep
+
+        def save(home, path, **options):
+            if path.name == "first":
+                raise PermissionError("cannot keep")
+            return keep(home, path, **options)
+
+        with patch.object(history, "_keep", side_effect=save):
+            s.run()
+        self.assertEqual(data(s.history()["runs"][0], "second"), b"b\n")
+        self.assertEqual(data(s.history(limit=0)["runs"][0], "empty"), b"")
+
+    def test_reimport_restores_previously_dropped_output(self):
+        s = self.study
+        self.commands("echo {n:value} > {o}", 1)
+        s.run()
+        s.value("w0.n", 1)
+        s.run()
+        with praxic.open_study(self.root / "other", create=True) as other:
+            other.history(limit=0)
+            other.import_study(self.root, "base")
+            self.assertEqual(other.history()["runs"][0]["files"]["out-o"]["reason"], "limit")
+            s.value("w0.n", 0)
+            s.run()
+            other.import_study(self.root, "base")
+            self.assertEqual(other.read("base/o0"), b"0\n")
+            self.assertEqual(data(other.history()["runs"][0]), b"0\n")
+
+    def test_two_names_with_the_same_printed_form_keep_both_files(self):
+        folder = self.root / "scratch"
+        folder.mkdir()
+        (folder / r"\udcff").write_bytes(b"literal")
+        (folder / os.fsdecode(b"\xff")).write_bytes(b"raw")
+        files = history.preserve(self.study.home, folder, {}, {}, {}, history.Allowance(20))
+        self.assertCountEqual([(self.study.home / "kept" / f["token"]).read_bytes() for f in files.values()],
+                              [b"literal", b"raw"])
+
+    def test_walk_handles_deep_trees(self):
+        folder = self.root / "scratch"
+        folder.mkdir()
+        deep = folder
+        try:
+            for _ in range(1050):
+                deep = deep / "d"
+                deep.mkdir()
+            (deep / "note").touch()
+            self.assertIn((deep, ["note"]), history._walk(folder))
+        finally:
+            (deep / "note").unlink(missing_ok=True)
+            while deep != folder:
+                deep.rmdir()
+                deep = deep.parent
+
+    def test_transfer_loses_only_the_unreadable_file(self):
+        self.commands("echo hi > extra; touch {o}", 1)
+        self.study.run()
+        with patch.object(history, "_keep", side_effect=PermissionError("unreadable")):
+            self.study.extract("part")
+        with praxic.open_study(self.root / "part") as part:
+            run, = part.history()["runs"]
+            self.assertEqual(data(run), b"")
+            self.assertIn("unreadable", run["files"]["extra"]["reason"])
+
     def test_upgrade_waits_for_format_16_workers(self):
         with patch.object(records, "VERSION", 16), patch.object(records, "STEPS", {}):
             with praxic.open_study(self.root / "previous", create=True) as old:

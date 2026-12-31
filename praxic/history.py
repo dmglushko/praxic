@@ -21,7 +21,7 @@ from pathlib import Path
 from .store import Error
 from .workflow import failures
 
-DEFAULT = 1 << 30
+DEFAULT = 15 << 30
 
 
 def limit(records):
@@ -55,7 +55,7 @@ def _keep(home, path, *, move=False, link=False, token=None):
         try:
             path.rename(target)
         except OSError as exc:
-            if exc.errno not in (errno.EXDEV, errno.EBUSY):
+            if exc.errno not in (errno.EXDEV, errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS):
                 raise
         else:
             return token
@@ -79,41 +79,62 @@ class Allowance:
         self.left = budget
         self.lock = threading.Lock()
 
-    def reserve(self, size):
+    def keep(self, home, path, info, file):
         with self.lock:
-            if size > self.left:
-                return False
-            self.left -= size
-            return True
+            if info.st_size > self.left:
+                _lost(file, "limit")
+                return
+            self.left -= info.st_size
+        try:
+            # Never change an outside file through a hard link.
+            if info.st_nlink == 1:
+                path.chmod(0o444)
+            file["token"] = _keep(home, path, move=info.st_nlink == 1)
+        except OSError:
+            with self.lock:
+                self.left += info.st_size
+            raise
+
+
+def _walk(folder):
+    # os.walk recurses on Python 3.11. A deep tree must not hide its siblings.
+    pending = [folder]
+    while pending:
+        root = pending.pop()
+        with suppress(OSError):
+            with os.scandir(root) as entries:
+                names = []
+                for item in entries:
+                    if item.is_dir(follow_symlinks=False):
+                        pending.append(item.path)
+                    else:
+                        names.append(item.name)
+            yield Path(root), sorted(names)
 
 
 def preserve(home, folder, staged, task, result, allowance):
     """Before scratch cleanup. Never read staged inputs or successful outputs again."""
     files = {}
     outputs = set(task["outputs"].values()) if result.get("status") == "ran" else set()
-    with suppress(OSError, RecursionError):
-        for root, _, names in os.walk(folder):
-            for name in sorted(names):
-                path = Path(root) / name
-                key = str(path.relative_to(folder)).encode(errors="backslashreplace").decode()
-                if key in outputs:
+    for root, names in _walk(folder):
+        for name in names:
+            path = root / name
+            raw = str(path.relative_to(folder))
+            if raw in outputs:
+                continue
+            key = raw.encode(errors="backslashreplace").decode()
+            while key in files or key in outputs:
+                key += "#"
+            file = {}
+            try:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or raw in staged and stamp(path) == staged[raw]:
                     continue
-                file = {}
-                try:
-                    info = path.lstat()
-                    if not stat.S_ISREG(info.st_mode) or key in staged and stamp(path) == staged[key]:
-                        continue
-                    file["bytes"] = info.st_size
-                    if not allowance.reserve(info.st_size):
-                        _lost(file, "limit")
-                    else:
-                        # Never change an outside file through a hard link.
-                        if info.st_nlink == 1:
-                            path.chmod(0o444)
-                        file["token"] = _keep(home, path, move=info.st_nlink == 1)
-                except OSError as exc:
-                    _lost(file, str(exc))
-                files[key] = file
+                file["bytes"] = info.st_size
+                allowance.keep(home, path, info, file)
+            except OSError as exc:
+                _lost(file, str(exc))
+            files[key] = file
     return files
 
 
@@ -124,7 +145,9 @@ def _entries(records, where="", args=()):
 
 
 def _save(records, origin, run, entry):
-    size = sum(f["bytes"] for f in entry["files"].values() if "token" in f)
+    # -1 excludes runs without private files from the index. Even an empty file can grow.
+    sizes = [f["bytes"] for f in entry["files"].values() if "token" in f]
+    size = sum(sizes) if sizes else -1
     records.db.execute(
         "INSERT INTO attempt(origin, run, entry, bytes) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(origin) DO UPDATE SET run=excluded.run, entry=excluded.entry, bytes=excluded.bytes",
@@ -207,18 +230,30 @@ def _discard(records, file):
     records.db.execute("INSERT OR IGNORE INTO disposal VALUES (?)", (file.pop("token"),))
 
 
+def _measure(records, entry):
+    total = 0
+    for file in entry["files"].values():
+        if "token" in file:
+            # A detached writer can still hold the file open after the rename.
+            # During transfer the copy may not exist yet. Use its source size then.
+            with suppress(OSError):
+                file["bytes"] = _private(records.home, file["token"]).stat().st_size
+            total += file["bytes"]
+    return total
+
+
 def trim(records):
     """Drop oversized files first, then oldest collected, independent of host clocks."""
     budget = limit(records)
-    total = records.db.execute("SELECT sum(bytes) FROM attempt WHERE bytes > 0").fetchone()[0] or 0
+    entries = list(_entries(records, "WHERE bytes >= 0"))
+    total = sum(_measure(records, entry) for _, entry in entries)
     if total <= budget:
         return
-    entries = list(_entries(records, "WHERE bytes > 0"))
     for oversized in (True, False):
         for row, entry in entries:
             changed = False
             for file in entry["files"].values():
-                if "token" in file and (file["bytes"] > budget or not oversized and total > budget):
+                if "token" in file and file["bytes"] and (file["bytes"] > budget or not oversized and total > budget):
                     _discard(records, file)
                     _lost(file, "limit")
                     total -= file["bytes"]
@@ -340,8 +375,8 @@ def report(study, name):
         if item["run"]:
             bound.setdefault(item["run"], []).append(data)
     for row, entry in _entries(study.records):
-        used += row["bytes"]
         if name is not None and not matches(entry, name):
+            used += _measure(study.records, entry)
             continue
         for file in entry["files"].values():
             if path := _path(study, file):
@@ -349,7 +384,8 @@ def report(study, name):
                     info = path.stat()
                     if stat.S_ISREG(info.st_mode):
                         file.update(path=str(path), bytes=info.st_size)
-            file.pop("token", None)
+            if file.pop("token", None):
+                used += file["bytes"]
         log = _log(study, entry)
         entry.pop("log_copy", None)
         runs.append({**entry, "id": row["id"], "bound": bound.get(row["run"], []),
@@ -383,8 +419,12 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
             if run and not previous["run"]:
                 # An earlier part brought the execution only as history.
                 for file in entry["files"].values():
-                    if "digest" in file and "token" in file and here.blobs.has(file["digest"], sure=True):
-                        _discard(records, file)
+                    with suppress(OSError):
+                        if "digest" in file and here.blobs.has(file["digest"], sure=True):
+                            if "token" in file:
+                                _discard(records, file)
+                            file.pop("reason", None)
+                            file.pop("dropped", None)
             run = previous["run"] or run
         else:
             entry["names"] = names
@@ -397,7 +437,10 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
                 if run and "digest" in file:
                     continue
                 try:
-                    file["bytes"] = path.stat().st_size
+                    info = path.lstat()
+                    if not stat.S_ISREG(info.st_mode):
+                        raise OSError("Not a regular file")
+                    file["bytes"] = info.st_size
                     if file["bytes"] > budget:
                         _lost(file, "limit")
                     else:
@@ -405,8 +448,8 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
                         file["token"] = copied.get(key) or secrets.token_hex(16)
                         if key not in copied:
                             pending[file["token"]] = key, path
-                except FileNotFoundError:
-                    _lost(file, "missing at transfer")
+                except OSError as exc:
+                    _lost(file, "missing at transfer" if isinstance(exc, FileNotFoundError) else str(exc))
         if not old or _log(here, entry) is None:
             entry["log_copy"] = copy_log(row, json.loads(row["entry"]))
             entry["log"] = None
@@ -416,4 +459,12 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
     # Decide what fits before copying a single private file.
     for token, (key, path) in pending.items():
         if not records.db.execute("SELECT 1 FROM disposal WHERE token = ?", (token,)).fetchone():
-            copied[key] = _keep(here.home, path, token=token)
+            try:
+                copied[key] = _keep(here.home, path, token=token)
+            except OSError as exc:
+                origin, filename = key
+                row, entry = next(_entries(records, "WHERE origin = ?", (origin,)))
+                file = entry["files"][filename]
+                file.pop("token")
+                _lost(file, str(exc))
+                _save(records, origin, row["run"], entry)

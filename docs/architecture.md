@@ -580,8 +580,8 @@ file names and the budget. Before removing scratch, the worker walks it
 once. It skips unchanged staged inputs by file metadata and successful
 declared outputs by name. Other regular files get private random names
 in `.praxic/kept`. A move on one filesystem costs no data transfer.
-Crossing filesystems or isolating a hard link costs one copy. There is
-no second content hash. A receipt under the batch's `work` names the
+Crossing filesystems, saving from a read-only directory or isolating a hard
+link costs one copy. There is no second content hash. A receipt under the batch's `work` names the
 files even if the worker stops before publishing its result.
 
 In study format 17, collection adds an `attempt` in the same numbered
@@ -597,6 +597,8 @@ these rows.
 Successful outputs borrow their normal blobs until `clean` releases a run
 from reuse. Then a hard link gives each surviving file a private name before
 normal blob removal. The limit in `retention` applies only to private files.
+Trimming and reporting measure private files again because a detached
+writer can keep an open file descriptor after the move.
 Collection and changes of limit record each eviction and queue the private
 name in `disposal`. Only after commit may a claim holder unlink it. A later
 holder retries outstanding deletions. A late unlink can never reach a

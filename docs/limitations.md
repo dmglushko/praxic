@@ -433,10 +433,13 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   results shared an execution. For older work, use `collect ID` and saved files.
   After a worker or disk loss only surviving publications can be reported.
   Check the pool archive and scheduler accounting for interrupted commands.
+  If SIGTERM or SIGKILL ends a local `praxic run` process, the runner can
+  delete scratch before any files are saved, even when the log survives.
+  Use `praxic cancel BATCH` when possible and save critical checkpoints separately.
 - **The [history limit](../praxic/guide.md#find-an-earlier-run) covers collected
-  private files.** Before collection, leave room for the allowance per worker
-  per batch, plus running scratch. Collect frequently. Each worker uses the
-  limit at submission. A smaller limit applies at collection too. Logs and
+  private files.** The default is 15 GiB per study. Before collection,
+  leave room for the allowance per worker per batch, plus running scratch.
+  Collect frequently. Each worker uses the limit at submission. A smaller limit applies at collection too. Logs and
   reusable outputs can grow beyond the limit. Use `clean` to end reuse of
   unbound runs, and archive whole studies separately.
 - **Only regular files left in the work directory are kept.** Links to
@@ -490,7 +493,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
 - **Studies in formats 9 to 16** can be read. The first change makes them format 17,
   which earlier versions refuse. Finish and collect older batches with the
-  version that submitted them. Format 9 did not mark inline values, so a clone
+  version that submitted them. Archived format 16 failures can be acknowledged
+  with the new version. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
   to keep the input.
 - **Automatic file names depend on the study.** A template declared before the
