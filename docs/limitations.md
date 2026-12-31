@@ -131,12 +131,10 @@ limits on CPUs, memory and concurrent jobs per user.
   every worker stopped and use `collect POOL --confirm-ended` on the
   submitting host. The worker stop marker alone cannot stop a job waiting
   in the queue.
-- **Slurm job IDs can be reused.** If the queue is empty, Praxic can accept
-  an accounting record with the same ID and an unrelated name outside
-  Praxic. It can then release work too soon or signal a different job.
-  Compare job names and IDs in the queue and accounting before cancelling
-  or retrying. If they disagree, verify ownership and stop the right job
-  directly.
+- **Renamed or shortened Slurm jobs** look like a different job under
+  the same number. Praxic keeps the reservation. Verify the owner and
+  submission details before stopping the job directly. Confirm the end
+  only after checking that every worker has stopped.
 - **A spare worker may repeat a command** if shared storage temporarily
   hides a finished result. Make commands safe to repeat. Use a single
   worker if a second execution is costly.

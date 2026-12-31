@@ -9,6 +9,7 @@ from unittest import mock
 
 from praxic import Error, text
 from praxic.workflow import engine
+from praxic.workflow.slurm import ENDED
 from tests.helpers import stranded
 from tests.workflow.helpers import SOURCE, SlurmCase
 
@@ -121,12 +122,120 @@ class Polling(SlurmCase):
         self.script("squeue", "echo 11+1 RUNNING")
         self.assertTrue(self.study.collect(batch)[batch]["running"])
 
+    def test_foreign_accounting_cannot_cancel_or_release_a_job(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        s = self.study
+        pool = s.submit("o0")["pool"]
+        batch = s.batches.path(pool)
+        expected = f"praxic-{pool}"
+        for state in sorted(ENDED | {"PENDING", "RUNNING", "SUSPENDED"}):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|office|{state}'")
+                report = s.collect(pool)[pool]
+                cancelled = s.cancel(pool)
+                self.assertFalse((self.home / "stopped").exists())
+                for response in (cancelled, report):
+                    warning = str(response["warnings"])
+                    for word in ("Slurm", "another job", "48", "office", expected):
+                        self.assertIn(word, warning)
+                self.assertTrue(report["running"])
+                self.assertEqual(report["jobs"], {})
+                self.assertNotIn("job_outcomes", report)
+                self.assertFalse((batch / "started-0").exists())
+                self.assertEqual(s.batches.state.active()[pool].reserved, {"w0"})
+                with self.assertRaisesRegex(Error, "another job"):
+                    s.run("o0")
+        # A name restored by the user makes the original ticket usable again.
+        self.script("sacct", f"echo '48|{expected}|CANCELLED'")
+        self.assertFalse(s.collect(pool)[pool]["running"])
+
+    def test_foreign_accounting_cannot_release_a_published_result(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        s = self.study
+        pool = s.submit()["pool"]
+        engine.work(s.batches.path(pool), slot=0, cores=1)
+        for state in ("RUNNING", "COMPLETED"):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|office|{state}'")
+                report = s.collect(pool)[pool]
+                self.assertEqual(report["ran"], ["w0"])
+                self.assertTrue(report["running"])
+                self.assertEqual(s.batches.state.active()[pool].reserved, {"w0"})
+        # A separate human confirmation can settle the slot, never the foreign outcome.
+        final = s.collect(pool, confirm_ended=True)[pool]
+        self.assertTrue(final["confirmed_ended"])
+        self.assertNotIn("job_outcomes", final)
+        self.assertIn("another job", str(final["warnings"]))
+        self.assertEqual(s.read("o0"), b"ok\n")
+
+    def test_foreign_accounting_vetoes_cancellation_even_when_squeue_fails(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "exit 1")
+        self.script("scancel", f'touch {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        for row in ("48|office|RUNNING", "48|office|COMPLETED", "48_1|office|RUNNING", "48+0|office|FAILED"):
+            with self.subTest(row=row):
+                self.script("sacct", f"echo '{row}'")
+                with self.assertRaisesRegex(Error, "another job"):
+                    self.study.cancel(pool)
+                self.assertFalse((self.home / "stopped").exists())
+
+    def test_shortened_names_and_mixed_rows_are_not_an_exact_receipt(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        pool = self.study.submit()["pool"]
+        expected = f"praxic-{pool}"
+        for rows in (f"48|{expected[:12]}+|COMPLETED", f"48|{expected}-2|COMPLETED",
+                     f"48|office|RUNNING\n48|{expected}|COMPLETED",
+                     f"48|{expected}|COMPLETED\n48|office|FAILED", "48||COMPLETED",
+                     f"48|{expected}|COMPLETED\n48_1|other|RUNNING", "48|off|ice|FAILED"):
+            with self.subTest(rows=rows):
+                self.script("sacct", f"echo '{rows}'")
+                report = self.study.collect(pool)[pool]
+                self.assertTrue(report["running"])
+                self.assertIn("another job", str(report["warnings"]))
+                self.assertNotIn("job_outcomes", report)
+        # Steps, array entries and heterogeneous components have their own IDs.
+        parts = f"48.batch|batch|COMPLETED\n48_1|{expected}|COMPLETED\n48+1|{expected}|FAILED"
+        self.script("sacct", f"echo '{parts}'")
+        self.assertTrue(self.study.collect(pool)[pool]["running"])
+        self.script("sacct", f"echo '{parts}\n48|{expected}|TIMEOUT'")
+        self.assertEqual(self.study.collect(pool)[pool]["job_outcomes"], {"48": "TIMEOUT"})
+
+    def test_recovery_rejects_reused_numbers_even_with_one_matching_name(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "exit 1")
+        self.script("squeue", "")
+        self.script("scancel", f'touch {self.home}/stopped')
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
+        batch, = self.study.batches.active()
+        expected = f"praxic-{batch.name}"
+        for state in ("RUNNING", "COMPLETED"):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|{expected}|COMPLETED\n48|office|{state}'")
+                report = self.study.collect(batch.name)[batch.name]
+                self.assertEqual(report["job_ids"], [])
+                self.assertEqual(report["unconfirmed"], expected)
+                self.assertIn("another job", str(report["warnings"]))
+                self.study.cancel(batch.name)
+                self.assertFalse((self.home / "stopped").exists())
+        self.script("sacct", f"echo '48|{expected}|COMPLETED'")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["job_ids"], ["48"])
+
     def test_confirm_ended_overrides_accounting_only_for_absent_jobs(self):
         self.commands("true > {o}", 1)
         self.script("sbatch", "echo 11")
-        self.script("sacct", "echo '11|job|RUNNING'")
         self.script("squeue", "echo 11 RUNNING")
         batch = self.study.submit()["batch"]
+        self.script("sacct", f"echo '11|praxic-{batch}|RUNNING'")
         with self.assertRaisesRegex(Error, "still has active"):
             self.study.collect(batch, confirm_ended=True)
         self.script("squeue", "")

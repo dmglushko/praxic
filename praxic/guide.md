@@ -340,8 +340,11 @@ script to recover a job.
 
 `cancel POOL` marks the pool first, even if polling fails. If workers have
 already stopped by the time the poll finishes, you get a warning to collect.
-If the machine cannot be reached, check and stop its jobs directly. For a
-renamed Slurm job, verify its owner and request before using `scancel`.
+If the machine cannot be reached, check and stop its jobs directly. Slurm
+can reuse a job number. If the queue or accounting shows a different name,
+Praxic reports both names and keeps the work reserved. Even a name you
+shortened or changed needs a manual check. Verify the owner and request
+before using `scancel`.
 When a machine fails, `collect` without a name collects the other readable
 pools before reporting the error. For GPU comparisons, both preview and
 submission warn on reuse across machine names.

@@ -348,7 +348,7 @@ engine.main()
             gpu = engine.Worker(batch, slot=1, cores=1, gpus=1)
         gpu.next_query = 0
         self.assertEqual(len(gpu._suppliers()), 2)
-        self.script("sacct", "echo '1|worker|OUT_OF_MEMORY'")
+        self.script("sacct", f"echo '1|praxic-{pool}|OUT_OF_MEMORY'")
         gpu.next_query = 0
         self.assertEqual(gpu._suppliers(), [gpu.capacity])
         self.assertTrue(s.collect(pool)[pool]["running"])
@@ -388,6 +388,20 @@ engine.main()
         self.script("scancel", f'touch {self.home}/stopped')
         pool = self.study.submit("o0")["pool"]
         self.assertIn("conflicting ownership", str(self.study.cancel(pool)["warnings"]))
+        self.assertFalse((self.home / "stopped").exists())
+
+    def test_installed_slurm_reports_a_renamed_job_and_preserves_the_reservation(self):
+        (self.installed / "site.py").write_text("from praxic.workflow.delftblue import Adapter\n")
+        self.script("sbatch", "echo 48")
+        self.script("scancel", f'touch {self.home}/stopped')
+        pool = self.study.submit("o0", machine="site")["pool"]
+        self.script("squeue", "echo 48 RUNNING renamed")
+        self.assertIn("another job", str(self.study.cancel(pool)["warnings"]))
+        self.script("squeue", "")
+        self.script("sacct", "echo '48|renamed|COMPLETED'")
+        report = self.study.collect(pool)[pool]
+        self.assertTrue(report["running"])
+        self.assertIn("renamed", str(report["warnings"]))
         self.assertFalse((self.home / "stopped").exists())
 
     def test_installed_slurm_recovers_from_accounting_and_vetoes_a_live_job(self):

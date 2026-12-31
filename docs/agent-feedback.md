@@ -7,8 +7,10 @@ One ran a real user service through systemd. The implementation agent
 reproduced a missing warning on an automatic retry, a slot that accepted
 work after startup had been blocked and a copied Slurm script that could
 not wait for shared storage. The new tests cover all three. Checking every
-accounting name also exposed three promise tests that use placeholder
-job names. Those fixtures and the accounting change await review.
+accounting name also exposed placeholder names in the tests. With the
+researcher's approval, the implementation agent corrected five names in
+the promise fixtures. A foreign job with the same number now blocks
+cancellation and automatic release, even if a matching row appears too.
 
 ## Machine adapter trials, 30 December 2026
 

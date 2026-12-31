@@ -160,11 +160,15 @@ class Pool:
         live = {}
         if scheduler:
             name = machines.job_name(self.batch, i)
+            if issue := scheduler.disputes.get(name):
+                if self.unchecked:
+                    self.problem = self.unchecked = f"{self.unchecked}. {issue}"
+                elif self.confirmed:
+                    self.exit_warnings[i] = f"Used your confirmation for slot {i + 1} due to {issue}"
+                return None, None, issue
             if job:
                 if job in self.other_tickets or scheduler.conflicts(name, job):
-                    advice = (". If renamed, verify ownership before using scancel directly"
-                              if scheduler.cancel_by_receipt else "")
-                    return None, None, f"conflicting ownership of job {job}{advice}"
+                    return None, None, f"conflicting ownership of job {job}"
                 live = scheduler.live.get(job, {})
                 self.cancellable.update(dict.fromkeys(live, name))
                 if scheduler.error and scheduler.cancel_by_receipt:

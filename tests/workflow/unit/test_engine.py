@@ -505,7 +505,7 @@ class Slurm(SlurmCase):
         sent = self.study.submit()
         self.study.cancel(sent["batch"])
         # Cancellation may precede the very first worker heartbeat.
-        self.script("sacct", "echo '1|job|CANCELLED'")
+        self.script("sacct", f"echo '1|praxic-{sent['batch']}|CANCELLED'")
         report = self.finish(sent["batch"])
         self.assertEqual(report["unfinished"], ["w0"])
         self.assertEqual(self.study.plan()["run"], ["w0"])

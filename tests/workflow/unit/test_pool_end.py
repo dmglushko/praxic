@@ -87,7 +87,7 @@ class PoolEnd(SlurmCase):
         self.study.batches.defer = True  # A poll that never reached the caller.
         self.assertTrue(self.study.collect(pool)[pool]["running"])
         self.study.batches.defer = False
-        self.script("sacct", "echo '11|worker|COMPLETED'")
+        self.script("sacct", f"echo '11|praxic-{pool}|COMPLETED'")
         self.assertFalse(self.study.collect(added)[added]["succeeded"])
         self.assertEqual(self.study.batches.unreported(), [pool])
         for _ in range(2):
@@ -175,8 +175,8 @@ class PoolEnd(SlurmCase):
         self.commands("echo ok > {o}", 1)
         self.script("sbatch", "echo 11")
         self.script("squeue", "")
-        self.script("sacct", "echo '11|worker|FAILED'")
         name = self.study.submit()["pool"]
+        self.script("sacct", f"echo '11|praxic-{name}|FAILED'")
         for _ in range(2):
             report = self.study.collect(name)[name]
             self.assertEqual(report["job_outcomes"], {"11": "FAILED"})
@@ -204,7 +204,7 @@ class PoolEnd(SlurmCase):
             ("slurm", "left", "", "", "ended"),
             ("slurm", "left", "PENDING", "", "alive"),
             ("slurm", "left", "", "RUNNING", "alive"),
-            ("slurm", "left", "", "RUNNING\n11|name|COMPLETED", "alive"),
+            ("slurm", "left", "", "RUNNING\nCOMPLETED", "alive"),
             ("slurm", "left", "RUNNING\n11 COMPLETED", "", "alive"),
             ("slurm", "gone", "", "CONFIGURING", "alive"),
             ("slurm", "here", "", "COMPLETED", "alive"),
@@ -249,7 +249,8 @@ class PoolEnd(SlurmCase):
                     else:
                         engine.save(batch / "workers/test", identity)
                 self.script("squeue", "exit 1" if queue == "offline" else f"echo '{job} {queue}'" if queue else "")
-                self.script("sacct", f"echo '{job}|name|{accounting}'" if accounting else "")
+                label = f"praxic-{batch.name}" + ("-2" if slot else "")
+                self.script("sacct", "\n".join(f"echo '{job}|{label}|{state}'" for state in accounting.splitlines()))
                 if not local:
                     self.assertEqual(len(s.status()["pools"][batch.name]["workers"]), slot + 1)
                 try:

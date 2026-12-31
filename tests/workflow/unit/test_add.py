@@ -171,7 +171,7 @@ engine.work(sys.argv[1], cores=1)
         with self.assertRaisesRegex(Error, "unknown"):
             s.add(pool, "o2")
         self.assertTrue(s.collect(pool)[pool]["running"])
-        self.script("sacct", "echo '42|demo|TIMEOUT'")
+        self.script("sacct", f"echo '42|praxic-{pool}|TIMEOUT'")
         with self.assertRaisesRegex(Error, "submit"):
             s.add(pool, "o2")
         report = s.collect(pool)[pool]

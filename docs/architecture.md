@@ -212,14 +212,16 @@ were certainly never submitted. Collection takes one
 queue snapshot per machine and adapter digest before moving any selected batch.
 An ID on one machine says nothing about another. Submission and recovery
 check other active pools for that ticket on the same machine before saving
-it. Conflicting request names block signalling and release. Slurm's
-accounting lookup by ID currently compares only names starting with
-`praxic-`, a [known gap](limitations.md). Cancellation writes the pool
+it. Conflicting request names block signalling and release. The Slurm
+adapter checks every name reported for an allocation number, including
+when recovering a lost reply by name. Cancellation writes the pool
 stop marker first and passes the expected request name with each ticket.
 Unnamed collection can finish healthy pools before reporting adapter errors.
 Automatic collection before new work still checks all selected pools first.
 Slurm also consults accounting for unresolved names and known IDs missing from the queue.
-Array elements and heterogeneous components share the parent ID.
+In the queue, array elements and heterogeneous components share the parent
+ID. In accounting their names can contradict the parent's identity, but
+only the allocation row can establish its end. Job steps have their own names.
 A definite refusal keeps its request and diagnostic,
 ending that slot and those never attempted. Earlier jobs keep their IDs.
 Once this is settled, a client writes the IDs and final job states

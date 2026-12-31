@@ -88,6 +88,7 @@ class Queue:
         self.outcomes = {}
         self.accounting = {}  # possibly stale evidence of life, insufficient for new work
         self.names = {}
+        self.disputes = {}  # request name -> why this ticket cannot be trusted
         self.cancel_by_receipt = False  # Some services can cancel known IDs even if their listing failed.
         self.error = None
         self.recovered = {}
@@ -111,7 +112,7 @@ class Queue:
 
     def conflicts(self, name, job):
         """A missing label proves nothing. A different label contradicts this receipt."""
-        return (any(job in jobs for other, jobs in self.names.items() if other != name)
+        return (name in self.disputes or any(job in jobs for other, jobs in self.names.items() if other != name)
                 or bool(self.names.get(name, set()) - {job}))
 
     def recover(self, batch, name, *, confirm):

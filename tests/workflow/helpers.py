@@ -177,7 +177,8 @@ engine.main()
 for f in {self.home}/*.args; do
     id=${{f##*/}}
     id=${{id%.args}}
-    {earlier} | grep "^$id|" || echo "$id|job|COMPLETED"
+    name=$(sed -n 's/^--job-name=//p' "$f")
+    {earlier} | grep "^$id|" || echo "$id|$name|COMPLETED"
 done""")
             (self.home / "sacct").chmod(0o755)
         return self.study.collect(pool)[pool]

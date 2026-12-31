@@ -141,51 +141,49 @@ class Slurm(machines.Machine):
         return reply.strip().partition(";")[0]
 
     def poll(self, requests, *, timeout):
-        return Scheduler((job for job in requests.values() if job), timeout=timeout)
+        return Scheduler(requests, timeout=timeout)
 
     def cancel(self, jobs):
         _call("scancel", *jobs)
 
 
-def active_jobs(batch):
-    """Jobs of this pool that accounting still lists as active, by name. For when the queue is silent."""
-    prefix, date = machines.job_name(batch, 0), batch.name[:8]
-    states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
-                    name=lambda label: label == prefix or label.startswith(prefix + "-"))
-    return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
-
-
-def _sacct(option, value, *, name=None, timeout=60, labels=None):
-    """Keep the full state. A terminal row cannot erase an active one."""
+def _sacct(option, value, *, name=None, timeout=60):
+    """Keep every name for a number, even when looking for just one name."""
+    labels, states = {}, {}
     try:
         listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State", timeout=timeout)
     except (Error, OSError):
-        return {}
-    states = {}
+        return labels, states
     for line in listing.splitlines():
-        fields = line.split("|")
-        if len(fields) != 3 or not fields[0].isdigit():
+        job, _, rest = line.partition("|")
+        label, separator, state = rest.rpartition("|")
+        # A step has its own name (often "batch"). An array element or
+        # component can contradict ownership but cannot settle the parent.
+        allocation = re.fullmatch(r"([0-9]+)(?:[_+][0-9]+)?", job)
+        if not separator or not allocation:
             continue
-        job, label, state = fields
-        # A reused ID can refer to another Praxic request in accounting too.
-        if labels is not None and label.startswith("praxic-"):
-            labels.setdefault(label, set()).add(job)
+        parent = allocation[1]
+        labels.setdefault(parent, set()).add(label)
+        if job != parent:
+            continue
+        # A terminal row cannot erase an active one.
         if state and (name is None or name(label)) and (job not in states or states[job].partition(" ")[0] in ENDED):
             states[job] = state
-    return states
+    return labels, states
 
 
 class Scheduler(machines.Queue):
     """One queue snapshot for all selected pools, including array components."""
 
-    def __init__(self, ids, *, timeout=60):
+    def __init__(self, requests, *, timeout=60):
         super().__init__()
         self.cancel_by_receipt = True
         try:
             listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
         except (Error, OSError) as exc:
             self.error, listed = str(exc), ""
-        missing = set(ids)
+        expected = {job: name for name, job in requests.items() if job}
+        missing = set(expected)
         for line in listed.splitlines():
             if not line.strip():
                 continue
@@ -199,19 +197,37 @@ class Scheduler(machines.Queue):
             job, state, *name = fields
             missing.discard(parent)
             if name:
-                self.names.setdefault(name[0], set()).add(parent)
+                self._matches(parent, expected.get(parent), {name[0]})
             if state not in ENDED:
                 self.live.setdefault(parent, {})[job] = state
             elif job == parent:
                 self.outcomes[parent] = state
         if missing:
-            states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout, labels=self.names)
-            for job in missing & states.keys():
+            labels, states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
+            for job in missing & labels.keys():
+                if not self._matches(job, expected[job], labels[job]) or job not in states:
+                    continue
                 target = self.outcomes if states[job].partition(" ")[0] in ENDED else self.accounting
                 target[job] = states[job]
 
+    def _matches(self, job, name, labels):
+        """A renamed or shortened job is indistinguishable from a reused number."""
+        for label in labels:
+            self.names.setdefault(label, set()).add(job)
+        if name and (others := labels - {name}):
+            self.disputes[name] = (
+                f"conflicting ownership of job {job}. Slurm now shows another job under that number "
+                f"({', '.join(map(repr, sorted(others)))}, expected {name!r}). "
+                "If renamed, verify ownership before using scancel directly")
+            return False
+        return True
+
     def active_jobs(self, batch):
-        return {**self.accounting, **active_jobs(batch)}
+        # While the queue is unavailable, even a possible match vetoes confirmation.
+        prefix, date = machines.job_name(batch, 0), batch.name[:8]
+        _, states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
+                           name=lambda label: label == prefix or label.startswith(prefix + "-"))
+        return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
 
     def recover(self, batch, name, *, confirm):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
@@ -219,11 +235,13 @@ class Scheduler(machines.Queue):
         if matches:
             return super().recover(batch, name, confirm=confirm)
         date = batch.name[:8]
-        found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
+        labels, found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
         if confirm and self.live.keys() & found.keys():
             raise Error(f"Batch {batch.name} still has active jobs matching {name}")
         if len(found) == 1:
             job, state = next(iter(found.items()))
+            if not self._matches(job, name, labels[job]) or self.conflicts(name, job):
+                return None
             if state.partition(" ")[0] in ENDED:
                 self.outcomes[job] = state
             elif not confirm:

@@ -57,6 +57,15 @@ queue alone cannot prove rejection. Keep uncertain batches until resolved
 and check the queue for all selected batches before archiving any. Revisit
 if Slurm provides a request identifier with a definitive outcome.
 
+### Check every Slurm allocation name (2026-12-31)
+
+The same number can identify an unrelated job. Accept an accounting
+record for cancellation, recovery or release only if every allocation
+name for that number matches the saved request exactly. Ignoring names
+outside Praxic let a stand-in cancel another job and release unfinished
+work. Shortened and edited names need a manual check. Revisit if Slurm
+supplies a stable identifier that survives renaming.
+
 ## R34. Pin the worker and its batch format (2026-12-27)
 
 A checkout in the submitting directory could take precedence over the
