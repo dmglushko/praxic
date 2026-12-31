@@ -516,7 +516,9 @@ class _Copy:
         theirs, mine = statement(self.theirs), statement(self.mine)
         if theirs == mine:
             return
-        what = owner.removeprefix(TEMPLATE)
+        what, op = owner.removeprefix(TEMPLATE), self.here.records.ops.get(owner)
+        if op and op["kind"] != "execute":  # it was decided together with its claim
+            owner = next(iter(op["outputs"].values()))
         if claim not in self.take:
             if owner in self.new:
                 self._refuse(claim, f"says something else here, but {what!r} there relies on it. Undo your change "

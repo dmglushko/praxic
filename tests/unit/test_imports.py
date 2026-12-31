@@ -61,6 +61,9 @@ class Side:
         self.study.claim(name, f"Statement {self.rng.randrange(4)}", lean=self.rng.choice([None, None, "0 < 1"]),
                          about=self.rng.choice([None, self.who]))
 
+    def reword(self):
+        self.study.claim(self.of("claim"), f"Statement {self.rng.randrange(4, 8)}")
+
     def judge(self):
         self.study.judge(self.of("claim"), evidence=self.name(), who=self.who, reasoning=f"Reason {self.rng.randrange(3)}")
 
@@ -151,6 +154,13 @@ class Side:
             case _:
                 s.ignore("n", because=claim, given={}, outputs=["o"], **where)
 
+    def rule_on_judgment(self):
+        s = self.study
+        if ops := [op for op in s.operations("judgment") if op["name"].startswith(f"judge:{self.pre}")]:
+            op = self.rng.choice(ops)
+            port = self.rng.choice([p for p in op["inputs"]])
+            s.ignore(port, because=self.of("claim"), given={}, operation=op["name"])
+
     def run(self):
         s = self.study
         if made := [d for op in s.operations("execute") for d in op["outputs"].values()]:
@@ -170,7 +180,7 @@ class Side:
     def work(self, history, step=None):
         steps = [self.value, self.file, self.claim, self.claim, self.judge, self.judge, self.confirm, self.take_judgment_back,
                  self.withdraw, self.withdraw, self.restore, self.restore, self.use, self.use, self.template, self.rule, self.rule, self.run, self.run,
-                 self.remove, self.point_to_result, self.judge_result, self.rename_output]
+                 self.remove, self.point_to_result, self.judge_result, self.rename_output, self.rule_on_judgment]
         step = step or self.rng.choice(steps + [self.local] * bool(self.pre))
         withdrawn = dict(self.withdrawn)
         try:
@@ -249,8 +259,13 @@ class BothSides(unittest.TestCase):
             for name, port in (("A", "n0"), ("B", "n1")):
                 there.study.use("T", name=name, inputs={"a": port, "n": 1}, outputs={p: f"{name}.{p}" for p in ("o", "side")})
         for turn in range(self.TURNS):
-            if turn and self.rng.random() < 0.3:  # they rename a result, and somebody here has just begun to use it
-                for side, step in ((here, self.rng.choice([here.point_to_result, here.judge_result])), (there, there.rename_output)):
+            if turn and self.rng.random() < 0.3:
+                pairs = [  # they rename a result, and somebody here has just begun to use it
+                    ((here, here.point_to_result), (there, there.rename_output)),
+                    ((here, here.judge_result), (there, there.rename_output)),
+                    # A claim gets another text here, and there it becomes the reason of a rule about a judgment.
+                    ((here, here.reword), (there, there.judge), (there, there.rule_on_judgment))]
+                for side, step in self.rng.choice(pairs):
                     side.work(self.history, step)
                 self.bring(there.study, turn, whole=True)
                 continue
@@ -431,9 +446,14 @@ class BothSides(unittest.TestCase):
 
     def reasons(self, before, theirs, after):
         """No rule goes on with a claim that says something else than where the rule was made."""
+        def rules(shape):
+            if shape[0] == "claim":
+                return shape[3][1][-1] if shape[3] else ()
+            return shape[-1] if shape[0] in ("template", "operation") else ()
+
         def said(side):
             return {(owner, rule, claim, side[claim]["content"], side[claim]["lean"])
-                    for owner, entry in side.items() for rule in (entry["is"][-1] if entry["is"][0] in ("template", "operation") else ())
+                    for owner, entry in side.items() for rule in rules(entry["is"])
                     for claim in re.findall(r"^\['[^']*', '[^']*', \d, '([^']*)'", rule)}
 
         for owner, *what in said(after) - said(before) - said(theirs):

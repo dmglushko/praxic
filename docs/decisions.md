@@ -733,6 +733,7 @@ nothing new. Without names it copies the whole study. It keeps the promise
   makes a combination that nobody looked at.
 - **A rule from there is no exception.** An imported operation could stay behind when a part brought only
   the claim with a new text. Its result then counted as current with a wrong value. Now that import is refused.
+  This also holds for rules on judgments and proofs, which are decided together with their claim.
 - **What stays must have all it names.** An operation changed here could go on using a name that was gone
   there, and `status` crashed. We now look for users before a name goes, and check
   the whole outcome again before anything is kept.

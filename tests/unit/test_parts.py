@@ -965,6 +965,29 @@ class BothSides(PartCase):
         self.refused("b/faster.*'b/A' relies on it here.*part that has 'b/A' too", "faster", "A.n")
         self.bring("x")
 
+    def judged_with_a_rule(self):
+        self.study.value("seen", 1)
+        self.study.claim("good", "All good")
+        self.study.judge("good", evidence="seen", who="Ada", reasoning="I looked")
+        self.study.ignore("seen", because="faster", given={}, operation="judge:good")
+
+    def test_a_rule_on_a_judgment_there_does_not_rely_on_a_claim_changed_here(self):
+        self.bring("faster")
+        self.mine.claim("b/faster", "C is faster")
+        self.judged_with_a_rule()
+        self.refused("b/faster.*says something else here, but 'judge:b/good' there relies on it", "good")
+        self.mine.remove("b/faster")
+        self.bring("good")
+        self.assertEqual(self.mine.show("b/good")["state"], "current")
+
+    def test_a_rule_on_a_judgment_that_comes_with_its_changed_claim(self):
+        self.judged_with_a_rule()
+        self.bring("good")
+        self.study.claim("faster", "B is faster")
+        self.refused("b/faster.*'judge:b/good' relies on it here.*part that has 'judge:b/good' too", "faster")
+        self.assertEqual(self.bring("good")["kept_from_here"], [])
+        self.assertEqual(self.mine.read("b/faster"), b"B is faster")
+
     # Nothing goes silently
 
     def test_every_withdrawal_that_ends_is_named(self):
@@ -1210,6 +1233,23 @@ class Proofs(PartCase):
         self.study.remove("lean:t")
         report = mine.import_study(self.take("small", to="without").root, "p")
         self.assertEqual((report["released"], mine.show("p/small")["state"]), ({"p/small": "p/lean:t"}, "assumed"))
+
+    def test_a_rule_on_a_proof_and_a_changed_claim(self):
+        self.prove("proof")
+        self.study.claim("stable", "x never changes")
+        self.study.ignore("x", because="stable", given={}, operation="lean:t")
+        mine, first = self.fresh(), self.take("small", to="first")
+        mine.import_study(self.take("stable", to="claim").root, "p")
+        mine.claim("p/stable", "Something else")
+        with self.assertRaisesRegex(Error, "p/stable.*says something else here, but 'p/lean:t' there relies on it"):
+            mine.import_study(first.root, "p")
+        mine.remove("p/stable")
+        mine.import_study(first.root, "p")
+        self.study.claim("stable", "x changes")
+        with self.assertRaisesRegex(Error, "p/stable.*'p/lean:t' relies on it here.*part that has 'p/lean:t' too"):
+            mine.import_study(self.take("stable", to="changed").root, "p")
+        mine.import_study(self.take("small", to="both").root, "p")
+        self.assertEqual(mine.read("p/stable"), b"x changes")
 
     def test_a_proof_that_cannot_be_checked_there_is_named(self):
         self.prove("proof")
