@@ -6,7 +6,7 @@ import subprocess
 from contextlib import suppress
 from unittest.mock import patch
 
-from praxic import Error, open_study, unattended
+from praxic import Error, open_study, text, unattended
 from praxic.workflow import engine, slurm, submission, supplies
 from tests.helpers import downgrade, stranded
 from tests.machines import on
@@ -103,6 +103,27 @@ class CheckAgain(FollowCase):
         self.assertTrue(changed)
         self.assertEqual(set(report["ran"]), {"d0", "d1", "d2", "a0", "d3", "a3"})
         self.assertEqual(self.state("a0.out"), "current")
+
+    def test_removing_a_tag_between_rounds_keeps_the_first_round_in_the_answer(self):
+        s = self.study
+        self.decide("d", step("a", "one"))
+        s.tag("paper", "d.next")
+        register = s.batches.register
+
+        def reserve(*args, **kwargs):
+            if "a" in s.records.ops:
+                with on("writer"), open_study(self.root) as other:
+                    other.remove_tag("paper")
+            return register(*args, **kwargs)
+
+        with patch.object(s.batches, "register", reserve):
+            report = s.run(select="paper")
+        self.assertEqual(report["selected"], 0)
+        self.assertEqual(report["ran"], ["d"])
+        self.assertEqual(report["chosen"]["d"]["steps"], ["a"])
+        self.assertIn("Ran d", text.render("run", report))
+        with self.assertRaisesRegex(Error, "neither a tag nor a state"):
+            s.run(select="paper")
 
     def test_hidden_matches_still_count_after_following_a_decision(self):
         self.decide("d", step("a", "one"))

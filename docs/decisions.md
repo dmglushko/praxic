@@ -617,7 +617,7 @@ these changes.
 - **`one-writer` became `safe-together`.** It prescribed refusing the second host.
   That could lock a researcher out of a study that continues by itself on a
   cluster. Refusing still keeps the new promise, but so does queueing or
-  forwarding the change. Until it is built, `open-assumptions` no longer says "at any time".
+  forwarding the change. We removed "at any time" from `open-assumptions` then.
 - **`add-dependent-work` became `build-on-unfinished-work`.** It covered one pool and
   tied new work to one attempt, so the planner could not use a corrected or
   reused result.
@@ -1096,7 +1096,7 @@ let the existing wait point to it. Revisit this if workers can read decisions th
 
 A cluster granted the same file lock on two nodes, so two agents could damage
 the SQLite file of a study. We wanted several agents on different machines
-(the planned promise `safe-together`) without a server.
+(the promise `safe-together`) without a server.
 
 Each change is now a file with the next number, created with a hard link. If two machines
 link the same number, one succeeds, and the other one worked on an older state. It starts

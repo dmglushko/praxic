@@ -10,6 +10,11 @@ cases passed. A second check caught the risk of upgrading a numbered study
 with earlier workers still active. The first change now checks for them
 inside the transaction.
 
+A reviewer found that an older import could keep a failed attempt to follow
+a decision even after the source succeeded. The implementation agent checked
+that the steps now arrive. Removing a tag during a run also used to hide
+completed rounds. The report now shows them even when nothing still matches.
+
 An import reviewer found that importing the same study reset a decision
 followed only here. The implementation agent reproduced it with a template
 available only here and checked both keeping the steps and replacing them

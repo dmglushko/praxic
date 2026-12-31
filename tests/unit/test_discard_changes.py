@@ -88,15 +88,19 @@ class DiscardChanges(Refinement, PartCase):
         self.assertEqual(mine.tags(), tags)
         self.assertEqual(report["removed"], [])
 
-    def follow_only_here(self, *, needs_input=False):
-        s, mine = self.study, self.mine
-        s.template("pick", "cp {x:path} {next}", outputs=["next"], chooses="next")
+    def import_steps(self, *, chooses="next", needs_input=False):
+        s = self.study
+        s.template("pick", "cp {x:path} {next}", outputs=["next"], chooses=chooses)
         source = {"inputs": {"x": "input"}} if needs_input else {"values": {"x": 1}}
         s.value("steps", [{"use": "copy", "name": "step", **source, "outputs": {"o": "out"}}])
         s.use("pick", name="decide", inputs={"x": "steps"}, outputs={"next": "decision"})
         s.run()
-        self.assertEqual(self.state("decision"), "not followed")
         self.bring()
+
+    def follow_only_here(self, *, needs_input=False):
+        mine = self.mine
+        self.import_steps(needs_input=needs_input)
+        self.assertEqual(self.state("decision"), "not followed")
         self.copy(mine, "up/copy")
         if needs_input:
             mine.value("up/input", 1)
@@ -116,6 +120,28 @@ class DiscardChanges(Refinement, PartCase):
         self.assertEqual(report["replaced_results"], ["up/decision"])
         self.assertEqual(self.mine.show("up/decision")["chose"], [])
         self.assertEqual(self.bring()["replaced_results"], [])
+
+    def test_a_decision_first_followed_there_arrives_on_the_same_run(self):
+        s = self.study
+        self.import_steps(chooses=None)
+        s.template("pick", "cp {x:path} {next}", outputs=["next"], chooses="next")
+        self.copy(s)
+        self.assertEqual(s.run()["ran"], ["step"])
+        self.assertEqual(self.bring()["kept_from_here"], [])
+        self.assertEqual(self.mine.show("up/decision")["state"], "current")
+        self.assertEqual(self.mine.read("up/out"), b"1")
+
+    def test_an_older_import_did_not_record_why_the_decision_was_not_followed(self):
+        s = self.study
+        self.import_steps()
+        with self.mine.edit():
+            rows = self.mine.records.imported()
+            del rows["up/decision"]["was"]["followed"]
+            self.mine.records.put_imported(rows)
+        self.copy(s)
+        s.run()
+        self.assertEqual(self.bring()["kept_from_here"], [])
+        self.assertEqual(self.mine.show("up/decision")["state"], "current")
 
     def test_their_following_can_change_without_a_new_run(self):
         self.follow_only_here(needs_input=True)

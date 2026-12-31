@@ -88,9 +88,9 @@ without damaging it or losing each other's work. A change that cannot be made
 safely now is refused before anything is written, and says why.
 
 **import-again**: I can copy another study into mine and work on the copy. When I
-import it again, its changes arrive and mine stay, and I am told if both changed the
-same thing. I can also discard my changes and get exactly what the other study has
-now. Neither changes my work outside the copy.
+import it again, its changes arrive and mine stay. I am told if both changed the same
+thing, and what is gone there but still here. I can also discard my changes and get
+exactly what the other study has now. Neither changes my work outside the copy.
 
 **nothing-disappears**: Every run stays findable with its record and logs until I
 remove it, including failed runs and results that were replaced. The files they left

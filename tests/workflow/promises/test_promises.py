@@ -10,6 +10,7 @@ from unittest import mock
 
 from praxic import Error, Text
 from praxic.workflow import engine
+from tests.machines import Elsewhere
 from tests.workflow.helpers import CPU, GPU, SOURCE, EngineCase, MixedCase, SlurmCase
 
 
@@ -221,6 +222,27 @@ class WorkerFailover(EngineCase):
 
 class QueuedOnce(SlurmCase):
     """queued-once"""
+
+    def test_two_hosts_submit_the_same_operation_only_once(self):
+        self.commands("echo 1 > {o}", 1)
+        self.script("sbatch", f"echo call >> {self.home}/calls\necho 11")
+        self.script("squeue", "echo 11 PENDING")
+        clients = [Elsewhere(self, host, """
+pause()
+try:
+    study.submit("o0")
+    print("submitted")
+except praxic.Error as exc:
+    print(exc)
+""") for host in ("one", "two")]
+        for client in clients:
+            self.assertEqual(client.says(), "ready")
+        for client in clients:
+            client.go_on()
+        replies = [client.end() for client in clients]
+        self.assertEqual([code for code, _, _ in replies], [0, 0], replies)
+        self.assertEqual(sum(out.strip() == "submitted" for _, out, _ in replies), 1, replies)
+        self.assertEqual((self.home / "calls").read_text(), "call\n")
 
     def test_a_lost_reply_keeps_the_operation_reserved(self):
         self.commands("true > {o}", 1)

@@ -789,7 +789,7 @@ class _Copy:
             # Older imports remembered only the run. With no evidence of a change
             # to the choice there, keep the steps declared here for that same run.
             before = base.get("followed", theirs.get("followed"))
-            if (not self.discard_changes and mine and base
+            if (not self.discard_changes and mine and base and "steps" in (records.data[name]["followed"] or {})
                     and mine.get("followed") not in (before, theirs.get("followed"))):
                 if mine.get("run") == theirs["run"] == base.get("run") and theirs.get("followed") == before:
                     self.kept.add(name)

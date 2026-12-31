@@ -335,7 +335,8 @@ class Graph:
     # Choosing data --------------------------------------------------------------------
 
     @report_read_errors
-    def _aim(self, names=(), select=None, include_hidden=False, links=None, *, among=None, acting=False, words=None):
+    def _aim(self, names=(), select=None, include_hidden=False, links=None, *, among=None, acting=False, words=None,
+             known_tags=()):
         """What a command is about: named data, what a condition matches, or everything.
 
         Named data are never left out. Otherwise data with a tag that hides them
@@ -351,7 +352,7 @@ class Graph:
         links = links or Links(self)
         found, by = self.names() if among is None else among, {}
         if select is not None:
-            condition = self._condition(select)
+            condition = self._condition(select, known_tags)
             found, by = self._matching(condition, found, links, words)
         every = select is None
         if include_hidden or not any(row["hidden"] for row in self.records.tags.values()):
@@ -364,14 +365,15 @@ class Graph:
         return Aim([n for n in found if n not in hidden], [n for n in found if n in hidden],
                    [n for n in found if n in needed], every, not every)
 
-    def _condition(self, text):
-        """Parse a condition. Every tag, state, name, template and input in it must exist."""
+    def _condition(self, text, known_tags=()):
+        """Validate a condition. A tag removed during a call still means a tag, now on nothing."""
         records = self.records
         try:
             condition = parse(text)
             for term in condition.terms():
                 value = term.value
-                if term.kind == "word" and value not in (*self.WORDS, HIDDEN, *records.tags):
+                if (term.kind == "word" and value not in known_tags and value not in records.tags
+                        and value not in (*self.WORDS, HIDDEN)):
                     if value in records.data or value in records.ops:
                         raise Error(f"{value!r} is not a tag or a state. For the data or operation: name:{value}")
                     if ":" in value and not value.endswith(":"):
@@ -435,7 +437,7 @@ class Graph:
                 return known[term, maker]
             if term.value == HIDDEN:
                 return bool(self._hiding(name))
-            if term.value in records.tags:
+            if term.value not in self.WORDS:
                 return term.value in records.tagged.get(name, ())
             return term.value in words[name] if step == 3 else None
 
