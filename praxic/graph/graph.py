@@ -177,6 +177,9 @@ class Graph:
         A relative path stays relative, also outside the study. So a study can
         move together with the files next to it.
         """
+        if (step := self.step(name)) and self.producer(name) is None:
+            raise Error(f"{name!r} was written in {step['name']!r}, a step that {step['chosen']} chose. "
+                        "Choose another name for the file")
         path = Path(path or name)
         full = path if path.is_absolute() else self.root / path
         if not full.is_file():
@@ -295,7 +298,10 @@ class Graph:
             if known.pop(target, None) == port:
                 continue
             if maker := self.producer(target):
-                raise Error(f"{target!r} is already produced by {maker['name']!r}")
+                dropped = "chosen" in maker and self.states([target])[target]["state"] == UNCHOSEN
+                raise Error(f"{target!r} is already produced by {maker['name']!r}" + (
+                    f", a step that is no longer chosen. Choose another name, or remove that step with praxic remove "
+                    f"{maker['name']} --cascade" if dropped else ""))
             if row["path"] or row["kind"] == "file" and row["content"]:
                 raise Error(f"{target!r} is an existing file. Choose another name for the output")
         op = self.records.put_op(name, does, inputs, outputs, inline=inline, chosen=chosen)

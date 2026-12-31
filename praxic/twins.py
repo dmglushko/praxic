@@ -33,6 +33,25 @@ class Twins:
         return tables[ignored].get(key(inputs, ignored))
 
 
+def share(task, twins):
+    """Let one command run for all these steps, so none of them gets less memory or time than it asked for.
+
+    Whatever else a step reserves belongs to its recipe, so it is the same here.
+    """
+    for twin in twins:
+        for key in ("memory", "seconds"):
+            if twin["resources"][key] > task["resources"][key]:
+                task.setdefault("asked", task["resources"])
+                task["resources"] = {**task["resources"], key: twin["resources"][key]}
+                if key == "memory":
+                    task["sized_by"] = twin["name"]
+
+
+def asked(task):
+    """The resources that a step asked for itself, also if its command got more."""
+    return task.get("asked") or task["resources"]
+
+
 class Known:
     """Commands that nobody should start again now, under any name.
 
@@ -52,14 +71,13 @@ class Known:
     def among(self, commands):
         """({operation: the one under way that does its work}, {operation: the one that failed})"""
         tasks, _, same = commands
-        waits, fails, resources = {}, {}, {}
+        waits, fails = {}, {}
         for task in [*tasks, *({**twin, "name": name} for name, twin in same.items())]:
             name, ignored = task["name"], frozenset(task["ignored"])
             inputs = _given(name, task)
-            size = resources[name] = task.get("resources") or resources[task["of"]]
             if twin := self.under_way.find(task["recipe"], inputs, ignored):
                 waits[name] = twin
-            elif twin := self.failed.find((task["recipe"], dumps(size)), inputs, ignored):
+            elif twin := self.failed.find((task["recipe"], dumps(asked(task))), inputs, ignored):
                 fails[name] = twin
         return waits, fails
 

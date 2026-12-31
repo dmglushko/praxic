@@ -224,7 +224,10 @@ class Batches:
         return dict(sorted(held.items()))
 
     def under_way(self):
-        """(operation, its command, the results of its batch so far) for all that a pool still holds."""
+        """(operation, its command, the results of its batch so far) for all commands that a pool still holds.
+
+        A step that shares the command of another is not listed, because its own inputs are not used.
+        """
         for name, record in self.state.active().items():
             try:
                 parts = self._read(self.path(name))
@@ -233,8 +236,8 @@ class Batches:
             for folder, manifest in parts.items():
                 held = record.batches[folder.name].reserved if folder.name in record.batches else ()
                 results = engine.results(folder, manifest) if held else {}
-                for operation in held:
-                    yield operation, manifest["tasks"].get(operation) or manifest["twins"][operation], results
+                for operation in held & manifest["tasks"].keys() if held else ():
+                    yield operation, manifest["tasks"][operation], results
 
     def pool(self, name):
         pool = self.path(name)

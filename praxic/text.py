@@ -285,6 +285,8 @@ def run(r):
     if "not_chosen" in r:
         yield (f"Cannot bring up to date: {', '.join(r['not_chosen'])}. A decision chose this step, or one that "
                "it needs, and does not any more. Declare the step yourself with praxic use if you still want it")
+    if "not_restored" in r:
+        yield f"Still up to date, but the deleted contents could not be made again: {', '.join(r['not_restored'])}"
     for name, failure in r["failed"].items():
         yield f"FAILED {name}: {failure['error']}"
         for key, value in failure.items():
@@ -305,10 +307,12 @@ def run(r):
     elif "archive" in r:
         yield f"Logs and report in {r['archive']}"
     if not r["succeeded"]:
-        if r["current"]:
+        if r["current"] and "not_restored" not in r:
             yield "The earlier results are still there and up to date."
     elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
+    else:
+        yield "Everything that can run is done. This is not up to date:"
     yield from _problems(r["problems"])
 
 

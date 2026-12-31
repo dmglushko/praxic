@@ -32,7 +32,7 @@ from .graph import (
     split,
 )
 from .store import Error, argument, digest, dumps, hash_file, report_read_errors
-from .twins import Known, Twins
+from .twins import Known, Twins, share
 from .twins import key as same_inputs
 from .workflow import engine, failures, slurm
 from .workflow.batches import Batches, summarize
@@ -400,7 +400,7 @@ class Study(Graph):
             op = self._connect(name, TEMPLATE + template, inputs, made, inline=inline, chosen=chosen)
             for port in (prev or {}).get("inline", ()):
                 if port not in inline:
-                    self._forget_value(prev["inputs"][port], op)
+                    self._forget_value(prev["inputs"][port], prev)
             self._write_marks(name, marks)
             if prev is None or prev["inputs"] != inputs or prev["outputs"] != made or prev.get("chosen") != chosen:
                 # Values of a chosen step rest on the decision, so they can close a circle too.
@@ -408,13 +408,13 @@ class Study(Graph):
             self._layout(op, spec)
         return {"operation": name, "inputs": inputs, "outputs": made}
 
-    def _forget_value(self, value, op):
-        """An operation does not use a value any more that was written for it."""
+    def _forget_value(self, value, before):
+        """An operation does not use a value any more that was written for it, as it was ``before``."""
         given = any(value in rule["given"].values() for rule in self.records.rules.values())
         if not self.records.users.get(value) and not given:
             self.records.drop_data(value)
-        elif "chosen" in op:  # as independent data it would no longer rest on the decision
-            raise Error(f"{value!r} was written in {op['name']!r}, which would not contain it any more, "
+        elif "chosen" in before:  # as independent data it would no longer rest on the decision
+            raise Error(f"{value!r} was written in {before['name']!r}, which would not contain it any more, "
                         f"but {', '.join(sorted(self.records.users[value])) or 'a claim'} would still use it")
 
     def _write_marks(self, name, marks):
@@ -657,39 +657,53 @@ class Study(Graph):
             report["unknown_pools"] = unknown
         return report
 
-    def _conclude(self, targets, report, add=lambda check: None):
+    def _conclude(self, targets, report, add=lambda check, lacking: None):
         """Complete the report of ``run`` or ``follow``: did everything asked for end up to date?
 
         The answer comes from the graph as it is now, so neither can overlook
         what stands in the way, also far above. ``add`` can put failures
-        among all that the targets rest on into the report. Without targets this looks at
+        among all that the targets rest on into the report. It also gets the data that is
+        not up to date or whose bytes are missed. Without targets this looks at
         everything except steps that are no longer chosen themselves. Nobody asks for those.
+        Then a success only means that nothing is left that could run, because nobody named
+        the claims that need a person.
         """
         self.records.refresh(now=True)
         links = Links(self)
         names = choices.goals(self, self._targets(targets), links) if targets else [
             d for op in self.operations() for d in op["outputs"].values()]
         states = self.states(names, links=links)
-        if not targets:
-            names = [n for n in names if states[n]["state"] != UNCHOSEN]
-        above, dropped = self._upstream(names, links), set()
-        for name in self._order(above, links):
-            if states[name]["state"] == UNCHOSEN or any(
-                    reason.get("rests_on") in dropped for reason in states[name]["reasons"]):
+        above, dropped = states.keys(), set()
+        if not targets and (asked := [n for n in names if states[n]["state"] != UNCHOSEN]) != names:
+            names, above = asked, self._upstream(asked, links)
+        for name in links.known:  # inputs first
+            if name in above and (states[name]["state"] == UNCHOSEN or any(
+                    reason.get("rests_on") in dropped for reason in states[name]["reasons"])):
                 dropped.add(name)
         above = sorted(above, key=lambda n: self.records.data[n]["rank"])
-        check = self.check(*above) if above else {"problems": {}}
-        add(check)
+        current = all(states[n]["state"] in FINE for n in names)
+        gone = self._without_bytes(self._goals_and_steps(targets, links)) if targets else []
+        shown = {n: states[n] for n in above}
+        check = self._check_report(shown)
+        self._observe(check, shown, links=links, states=shown)
+        needs = [d for n in check["problems"] if (op := self.producer(n)) for d in op["inputs"].values()]
+        add(check, {*check["problems"], *gone, *self._without_bytes(needs)})
         if refused := {self.producer(n)["name"]: f"{n} cannot be followed: {links.steps(n)[1]}"
                        for n in above if states[n]["state"] == UNFOLLOWED}:
             report["not_followed"] = refused
         if unwanted := [n for n in names if n in dropped]:
             report["not_chosen"] = unwanted
+        if gone:
+            report["not_restored"] = gone
         summarize(report)
-        current = all(states[n]["state"] in FINE for n in names)
         asked = set(names)
-        return {**report, "succeeded": report["succeeded"] and current, "current": current,
+        return {**report, "succeeded": report["succeeded"] and not gone and (current or not targets), "current": current,
                 "problems": {n: entry for n, entry in check["problems"].items() if n in asked}}
+
+    def _without_bytes(self, names):
+        """Those that have a result whose stored copy was deleted."""
+        return [n for n in dict.fromkeys(names) if (run := self.run_of(n))
+                and self.records.data[n]["kind"] != "claim" and not self.blobs.has(run["digest"])]
 
     def _goals(self, targets, links=None, asks=None):
         """The named results. For a claim, the results that its evidence consists of.
@@ -726,10 +740,14 @@ class Study(Graph):
         goals = self._goals_and_steps(targets, links)
         again = {d for d in self._goals(targets, links) if self.producer(d)["name"] not in repeated} if fresh else set()
         order = self._order(self._upstream(goals, links), links) if goals else []
-        index, rerun = {}, {}
+        index, rerun, gone = {}, {}, {}
         while True:
-            settled, found, held = self._settle(order, rerun, index, again, links, pending, failed)
-            needed, demanded = self._needed(order, goals, settled, held, links, restore=bool(targets))
+            settled, found, held = self._settle(order, rerun, index, again, links, pending, failed, gone)
+            needed, demanded = self._needed(order, goals, settled, held, gone, links, restore=bool(targets))
+            if more := self._lost_bytes(needed, held, gone, failed):
+                gone |= more
+                rerun = {}
+                continue
             # One command makes all outputs of an operation, and all of them
             # will come from the new run. So none counts as settled before it.
             stale = [
@@ -761,7 +779,23 @@ class Study(Graph):
             "not_chosen": [k for k in goals if held.get(k) == "dropped"] if targets else [],
         }
 
-    def _settle(self, order, rerun, index, fresh, links, pending=(), failed=()):
+    @staticmethod
+    def _lasting(reasons):
+        """The most lasting of these reasons to hold something, for whatever needs it."""
+        return ("dropped" if "dropped" in reasons else "stuck" if reasons & {"held", "stuck", "unsupported"}
+                else "waits" if reasons & {"undecided", "waits"} else None)
+
+    def _lost_bytes(self, needed, held, gone, failed):
+        """{data: why} for deleted results that cannot be made again now, although their digests are known."""
+        found = {}
+        for op in needed.values():  # inputs first
+            why = "held" if op["name"] in failed else self._lasting(
+                {held.get(d) or gone.get(d) or found.get(d) for d in op["inputs"].values()})
+            if why:
+                found |= dict.fromkeys(op["outputs"].values(), why)
+        return found
+
+    def _settle(self, order, rerun, index, fresh, links, pending, failed, gone):
         """The digest each data will have if it needs no run, and the runs to take it from.
 
         The third answer names data that cannot be computed now, and why:
@@ -771,14 +805,11 @@ class Study(Graph):
         - ``held``: its operation is pending, or failed
         - ``undecided``: the decision that chose it has to be made first
         - ``stuck``, ``waits``: it needs something ``held`` or ``unsupported``, or something ``undecided``
+
+        ``gone`` gives the same reasons for deleted bytes that cannot come back now. They only
+        hold up commands that would read them, because the digest is known.
         """
         settled, found, held = {}, {}, {}
-
-        def hold(sources):
-            """The most lasting reason among these sources, if any."""
-            reasons = {held.get(s) for s in sources}
-            return ("dropped" if "dropped" in reasons else "stuck" if reasons & {"held", "stuck", "unsupported"}
-                    else "waits" if reasons & {"undecided", "waits"} else None)
 
         def choice(step):
             """Why this step, or a value written for it, cannot count on its decision."""
@@ -804,7 +835,7 @@ class Study(Graph):
             why = "held" if op["name"] in pending else None
             if "chosen" in op and not why:
                 why = choice(op)
-            if why := why or hold(e.input for e in edges if not e.ignored):
+            if why := why or self._lasting({held.get(e.input) for e in edges if not e.ignored}):
                 held[key] = why
                 continue
             if not (op["name"] in rerun or key in fresh):
@@ -828,8 +859,9 @@ class Study(Graph):
                 settled[key] = None  # its steps can only be read from its bytes
                 found.pop(key, None)
             if settled[key] is None:
-                # A command also needs the bytes of an input that does not matter.
-                why = "held" if op["name"] in failed else hold(source.values())
+                # A command needs the bytes of all inputs, also of one that does not matter.
+                why = "held" if op["name"] in failed else self._lasting(
+                    {held.get(s) or gone.get(s) for s in source.values()})
                 if why:
                     held[key] = why
         return settled, found, held
@@ -869,7 +901,7 @@ class Study(Graph):
         """What a report says about the decisions that a plan carried out."""
         return {k: plan[k] for k in ("chosen", "not_followed", "undecided", "not_chosen") if plan[k]}
 
-    def _needed(self, order, goals, settled, held, links, restore):
+    def _needed(self, order, goals, settled, held, gone, links, restore):
         """The operations to run, inputs first, and the data they are run for.
 
         A settled result needs nothing above it, unless its bytes were deleted
@@ -883,14 +915,15 @@ class Study(Graph):
             op = self.producer(key)
             if key not in wanted or op["name"] in needed:
                 continue
-            if why := held.get(key):
+            if why := held.get(key) or gone.get(key):
                 # Go on with what it waits for. Prepare nothing for a step that is not chosen yet.
                 sources = {"undecided": [op.get("chosen")], "waits": op["inputs"].values(),
                            "stuck": op["inputs"].values()}.get(why, ())
                 for name in sources:
                     if self.producer(name) is None and (step := links.step(name)):
                         name = step["chosen"]
-                    if settled[name] is None and (source := self.producer(name)) and source["kind"] == "execute":
+                    if (settled[name] is None or name in gone) and (
+                            source := self.producer(name)) and source["kind"] == "execute":
                         wanted.add(name)
                 continue
             needed[op["name"]] = op
@@ -914,6 +947,7 @@ class Study(Graph):
         raises an error, does not hold up the others. It gets the name and the reason.
         """
         failed, waits, fails = set(failed), {}, {}
+        excluded = set(failed)
         while True:
             if plan is None:
                 plan = self._plan_and_reuse(*targets, failed=failed | fails.keys(),
@@ -923,7 +957,7 @@ class Study(Graph):
                 commands = self._tasks(plan)
                 more = known.among(commands)
                 for task in commands[0] if fits and not any(more) else ():
-                    with _preparing(task):
+                    with _preparing({"name": task.get("sized_by", task["name"])}):
                         fits(task)
             except _Unprepared as exc:
                 if not spoilt:
@@ -935,6 +969,9 @@ class Study(Graph):
                     return _Work(plan, commands, waits, fails)
                 waits |= more[0]
                 fails |= more[1]
+            if excluded == (excluded := failed | waits.keys() | fails.keys()):
+                # Nothing would change in the next round, and we hold the study lock.
+                raise Error(f"Cannot plan around {', '.join(sorted(excluded))}. This is a bug in Praxic")
             plan = None
 
     def _known_failures(self, names):
@@ -942,7 +979,8 @@ class Study(Graph):
         known, links = Known(), Links(self)
         for name, entry in self.batches.state.failures().items():
             op = self.records.ops.get(name)
-            if name in names and op and "blocked_by" not in entry and self._last_failure(op, entry, links):
+            if name in names and op and ("blocked_by" not in entry or entry.get("shared")) and (
+                    self._last_failure(op, entry, links)):
                 known.fail(name, self.recipe(op), self._resources(op), entry["inputs"])
         return known
 
@@ -953,7 +991,7 @@ class Study(Graph):
         the inputs and requested outputs of operations sharing a command.
         """
         running = {op["name"] for op in plan["run"]}
-        tasks, reuse, same, twins, links = [], {}, {}, Twins(), Links(self)
+        tasks, reuse, same, twins, twins_of, links = [], {}, {}, Twins(), {}, Links(self)
         for op in plan["run"]:
             with _preparing(op):
                 spec, own = self.spec_of(op), self.own_names(op)
@@ -986,8 +1024,9 @@ class Study(Graph):
                 recipe = self.recipe(op)
                 if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                     same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
-                                        "declaration": self._attempt_basis(op),
+                                        "declaration": self._attempt_basis(op), "resources": self._resources(op),
                                         "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
+                    twins_of.setdefault(twin, []).append(same[op["name"]] | {"name": op["name"]})
                     continue
                 twins.add(op["name"], recipe, counted)
                 program = engine.fill(spec["argv"][0], names)
@@ -1014,6 +1053,8 @@ class Study(Graph):
                         ):
                             key = engine.reuse_key(recipe, used, ignored)
                             reuse[key] = {"run": run["id"], "outputs": made}
+        for task in tasks:
+            share(task, twins_of.get(task["name"], ()))
         # Keep reuse and import decisions independent of dispatch order.
         # Ties go to the first requested target, including its prerequisites.
         priority = {}
@@ -1064,8 +1105,9 @@ class Study(Graph):
 
         ``ran`` lists operations and ``reused`` lists results. ``unchanged``
         counts the operations that already had what the graph asks for.
-        ``succeeded`` means that nothing failed and everything asked for is up
-        to date, also claims, which may need your review.
+        ``succeeded`` means that nothing failed and everything you named is up
+        to date, also claims, which may need your review. Without names it means that
+        everything that can run is done, and ``problems`` lists what is not up to date.
         """
         _check_idle(idle_seconds)
         with self._batch_lock():
@@ -1222,7 +1264,7 @@ class Study(Graph):
         steps. This process must stay alive on the submitting host. If it dies,
         the jobs finish the work they have, and the same call continues.
 
-        ``succeeded`` means that everything you named is up to date. An
+        ``succeeded`` means the same as for ``run``. An
         operation that failed is not tried again until something about it changes
         or you ``submit`` it. One that was running when its job ended is, up to three
         times by one process. If nobody can tell for ten minutes whether a job still
