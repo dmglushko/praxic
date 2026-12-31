@@ -103,6 +103,7 @@ def own(study, batch, owner=None):
 def downgrade(study, version):
     """As an earlier Praxic left it."""
     pools = ("failure", "reservation", "batch", "pool") if version < 11 else ()
-    for table in ("tagged", "tag", *pools):
+    tags = ("tagged", "tag") if version < 12 else ()
+    for table in ("imported", *tags, *pools):
         study.records.db.execute(f"DROP TABLE {table}")
     study.records.db.execute(f"PRAGMA user_version = {version}")

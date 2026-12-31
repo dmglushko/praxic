@@ -363,12 +363,17 @@ class Judging(StudyCase):
             self.study.judge("o/open", reasoning="saw it", evidence="o/seen", who="Bob")
             other.claim("c", "It always holds")
             other.claim("open", "It always holds")
+            # A local judgment and a changed statement conflict. The whole import waits.
+            with self.assertRaisesRegex(Error, "o/open.*changed there and also here"):
+                self.study.import_study(folder, "o")
+            self.assertEqual((self.state("o/c"), self.state("o/open")), ("current", "current"))
+            self.assertEqual(self.study.read("o/open"), b"It might hold")
+            self.study.remove("judge:o/open")
             self.study.import_study(folder, "o")
-            for name in ("o/c", "o/open"):
-                self.assertEqual(self.state(name), "needs review")
+            self.assertEqual((self.state("o/c"), self.state("o/open")), ("needs review", "assumed"))
             other.confirm("c", who="Ada")
             self.study.import_study(folder, "o")
-            self.assertEqual((self.state("o/c"), self.state("o/open")), ("current", "needs review"))
+            self.assertEqual((self.state("o/c"), self.state("o/open")), ("current", "assumed"))
 
     def test_repeating_an_imported_judgment_is_no_new_look(self):
         with tempfile.TemporaryDirectory() as folder, open_study(folder, create=True) as other:

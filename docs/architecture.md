@@ -8,6 +8,7 @@ promise to the other modules lives next to their code, along with their goals
 | --- | --- |
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
+| `parts.py` | Copies records between studies: a part as its own study, and imports |
 | `sweep.py` | The operations of a template as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
@@ -279,6 +280,58 @@ removes any left by an interrupted probe. A publisher that meets a probe
 removes the empty directory and retries the link. A damaged result
 counts as a failed operation. Import intact results and archive the damaged
 file with the failure report when workers have ended.
+
+## Copying between studies
+
+`parts.py` has one way to copy records, used by `extract` and `import_study`. They differ
+in names, paths and which records they take. `extract` starts at the named data and follows inputs, all outputs
+of each operation, templates, rules with their claims and what those were made for. It
+builds the part in a hidden folder next to the target, compares all states with the
+original, and then renames the folder. It opens the original for reading only.
+
+A copied run is named by the digest of its contents, so it stays one run however
+often and whichever way it arrives. It cannot find its log by batch any more. The log is stored in
+`.praxic/logs` by digest, and the run or failure names it (`log_copy`, `copies`).
+A failure is tied to its new declaration.
+
+The table `imported` has what each import brought. The next import compares three shapes of
+each name: what was brought, what is here and what comes now. A shape (`_shape` in `parts.py`) holds what
+only makes sense together: an operation with its outputs and rules, a template with its rules, a claim with
+its statement and its judgment or proof. A result is no decision of its own. It goes with its
+operation. `_Copy` works in steps:
+
+1. `_decide` says for every name whose version counts, or refuses. Nothing has changed yet.
+2. `_clear` takes away what gives way. Only then is it asked who still needs a name.
+3. `_declare` adds theirs, and `_check` looks at the whole outcome. Among others, everything that is
+   still declared must have all it names.
+4. Runs and failures are attached, and the new shapes are recorded.
+
+All this is one transaction. Copied bytes and logs stay hidden (`Blobs.staging`) until its last step, so
+a refused import leaves nothing behind. The files get their names just before the commit. If the process dies
+between the two, the records are unchanged but some files can be there already. An import
+inside `study.edit()` is refused, because a caught error there could keep half of it.
+
+Withdrawals are not compared. `imported.withdrew` marks those that an import made, and
+only these can end with an import, which then reports it. `withdraw` and `restore` clear the mark. The digest of a file
+is recorded too, because the same file lies in another place in every part. A new kind of record has to find its place in
+a shape or get a rule of its own.
+
+Tags are not compared as declarations either (`_Copy._tags`). `tagged.source` says who made each entry, and an import
+changes only its own. The recorded shape of data has the tags they had there, which shows whether one was
+taken off here.
+
+A part takes these records along, so it can go on importing where its original would. Studies from
+before format 13 lack them, so what is there counts as made here.
+`tests/unit/test_imports.py` checks all this with random work on both sides.
+
+Runs are copied in the order they were recorded, because of several equal runs the latest is reused.
+
+Bytes are checked against their digest before they are stored under it, so a damaged copy
+elsewhere cannot touch what is here. A run is named by the digest of its contents without its log and
+without the place of its Lean project, so it is the same run in every study.
+
+`verify` works out what is missing from the records, in any study. `.praxic/part.json`
+has what the records cannot show.
 
 ## Lean
 

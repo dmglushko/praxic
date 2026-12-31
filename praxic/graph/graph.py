@@ -231,10 +231,12 @@ class Graph:
                 self.data(name)
                 affected = self.affects(name)  # before the claims it carries stop counting
                 self.records.put_data(name, withdrawn=reason)
+                self.records.decided_here(name)
                 return affected
             report = self._each(name, select, include_hidden, self.affects, acting=True)
             for one in report["results"]:
                 self.records.put_data(one["data"], withdrawn=reason)
+                self.records.decided_here(one["data"])
         return report
 
     @change
@@ -242,10 +244,12 @@ class Graph:
         if select is None and name is not None:
             self.data(name)
             self.records.put_data(name, withdrawn=None)
+            self.records.decided_here(name)
             return {"restored": [name]}
         found = self._each(name, select, include_hidden, lambda n, _links: n, acting=True)
         for one in found["results"]:
             self.records.put_data(one, withdrawn=None)
+            self.records.decided_here(one)
         return {"restored": found.pop("results"), **found}
 
     # Tags ---------------------------------------------------------------------------

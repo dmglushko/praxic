@@ -293,7 +293,11 @@ def _parser():
     add("import", lambda s, a: s.import_study(a.folder, a.prefix),
         "Copy another study into this one, with PREFIX/ before every name",
         arg("folder"), arg("prefix"))
-    add("verify", lambda s, a: s.verify(), "Check stored copies and look for missing source files")
+    add("extract", lambda s, a: s.extract(a.folder, a.names or None, **_chosen(a)),
+        "Write results with everything they rest on as a study of their own",
+        arg("folder", help="a new folder"),
+        arg("names", nargs="*", help="data or operations, by default the whole study"), *choose)
+    add("verify", lambda s, a: s.verify(), "Check stored copies and say what the study does not hold")
     add("drop", lambda s, a: s.drop(*a.names, **_chosen(a)), "Delete the bytes of results but keep their place",
         arg("names", nargs="*"), *choose)
     add("clean", lambda s, a: s.clean(), "Forget cached runs that no result comes from")
@@ -361,7 +365,7 @@ def _unhappy(args, result):
         case "check":
             return not result["current"]
         case "verify":
-            return not (result["intact"] and result["complete"])
+            return not (result["data_complete"])
         case "save":
             return bool(result["differ"] or result["missing"] or result.get("nothing_checked"))
     return False
@@ -402,7 +406,7 @@ def _answer(args, opened, *, standalone):
     """The study stays open until its report is out, to record which failures reached the caller."""
     batches = None
     try:
-        read_only = args.command in ("status", "plan", "check", "list", "show", "tags", "verify") or (
+        read_only = args.command in ("status", "plan", "check", "list", "show", "tags", "verify", "extract") or (
             args.command == "submit" and args.dry_run)
         study = opened.enter_context(open_study(args.root, create=args.command == "init", read_only=read_only))
         batches, study.batches.defer = study.batches, True

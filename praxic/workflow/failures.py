@@ -40,16 +40,26 @@ def describe(home, failure):
     """The same publication moves from an active pool to its archive."""
     if "blocked_by" in failure:
         return {"batch": failure["batch"], "blocked_by": failure["blocked_by"]}
-    pool = failure["pool"]
-    logs = []
-    for path in failure["logs"]:
-        for root in ("history", "batches"):
-            log = home / root / pool / failure["directory"] / path
-            try:
-                if log.is_file():
-                    logs.append(str(log.relative_to(home.parent)))
-                    break
-            except OSError:
-                continue
+    logs = [str(found.relative_to(home.parent)) for path in failure["logs"] if (found := log(home, failure, path))]
     return {"batch": failure["batch"], "error": failure["error"], "logs": logs,
             **({"log_unavailable": True} if len(logs) < len(failure["logs"]) else {})}
+
+
+def place(batch):
+    """Where a batch with this name keeps its files, as a failure records it."""
+    pool = batch.partition(".")[0]
+    return {"pool": pool, "directory": "." if batch == pool else f"additions/{batch}"}
+
+
+def log(home, place, path):
+    """The log of one command, or None if it is lost. ``copies`` has those that came from another study."""
+    options = [home / root / place["pool"] / place["directory"] / path for root in ("history", "batches")]
+    if key := place.get("copies", {}).get(path):
+        options.append(home / "logs" / key)
+    for option in options:
+        try:
+            if option.is_file():
+                return option
+        except OSError:
+            continue
+    return None

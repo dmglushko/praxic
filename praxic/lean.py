@@ -25,6 +25,7 @@ CHECKER = "lean-is-sound"
 STANDARD = {"propext", "Classical.choice", "Quot.sound"}
 _HEADER = "-- praxic export "
 _ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_']*")
+_SETUP = ("lakefile.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain")
 _INSPECT = Path(__file__).with_name("Inspect.lean")
 
 
@@ -79,8 +80,18 @@ def _header(path):
     first = path.read_text().partition("\n")[0]
     if not first.startswith(_HEADER):
         return None
-    spec = json.loads(first[len(_HEADER):])
-    return {**spec, "names": dict(spec["names"])}
+    try:
+        spec = json.loads(first[len(_HEADER):])
+        return {"imports": [], **spec, "names": dict(spec["names"])}
+    except (ValueError, KeyError, TypeError):
+        raise Error(f"The first line of {path} is damaged. Delete the file and write it again with praxic export") from None
+
+
+def _readable_header(path):
+    try:
+        return _header(path) if path.is_file() else None
+    except Error:
+        return None  # obstacle says so
 
 
 def _split(source):
@@ -223,6 +234,101 @@ def _sources(folder):
     return found
 
 
+def exported(study, project):
+    """The data that ``Praxic.lean`` names now. Without them the project does not compile."""
+    path = _folder(study, project) / f"{MODULE}.lean"
+    spec = _readable_header(path)
+    # A name with a pointer can mean either, see _selected_fields.
+    return [name for source in (spec["names"].values() if spec else ())
+            for name in {source, _split(source)[0]} if study._find(name)]
+
+
+def project_files(study, project):
+    """Files that a check reads besides the sources, which are inputs of each proof."""
+    folder = _folder(study, project)
+    found = [name for name in (f"{MODULE}.lean", *_SETUP) if (folder / name).is_file()]
+    # An export can import modules that no proof used when it was checked.
+    spec = _readable_header(folder / f"{MODULE}.lean")
+    own = _own_modules(folder, spec) if spec else {}
+    return found + [os.path.join(*m.split(".")) + ".lean" for m, there in own.items() if there and m != MODULE]
+
+
+def obstacle(study, op, facts, rendered):
+    """Why a proof cannot be checked again here at the moment, or None.
+
+    ``rendered`` remembers what was found out about each project. Whether the declared
+    sources are there is not looked at.
+    """
+    project = facts["project"]
+    folder = _folder(study, project)
+    path = folder / f"{MODULE}.lean"
+    inputs = study.inputs(op).values()
+    files = [study.root / r["path"] for r in inputs if r["path"] and r["path"].endswith(".lean")]
+    text = "\n".join(f.read_text() for f in files if f.is_file())
+    if not path.is_file():
+        return (f"{project}/{MODULE}.lean is missing. Write it again with praxic export"
+                if MODULE in _imports(text) else None)
+    try:
+        if (spec := _header(path)) is None:
+            return None
+    except Error as exc:
+        return str(exc)
+    if lost := _lost_modules(folder, spec, facts):
+        return f"{project} no longer has the module {', '.join(lost)} that {MODULE}.lean imports"
+    if project not in rendered:
+        try:
+            _render(study, spec, folder)
+            rendered[project] = None
+        except (Error, OSError) as exc:
+            rendered[project] = f"{project}/{MODULE}.lean cannot be written again. {exc}"
+    if rendered[project]:
+        return rendered[project]
+    if "export" in facts:
+        was = facts["export"]["names"]
+        lost = [alias for alias, source in was.items() if spec["names"].get(alias) != source
+                and re.search(rf"\b{re.escape(alias)}(_eq|_holds)?(?![\w'])", text)]
+    else:  # checked before exports were recorded
+        known = {n for source in spec["names"].values() for n in (source, _split(source)[0])}
+        made = {CHECKER, *facts["introduced"], *(r["name"] for r in inputs if study.producer(r["name"])
+                                                 and study.producer(r["name"])["kind"] == "lean")}
+        lost = [r["name"] for r in inputs if r["name"] not in known | made
+                and not (r["path"] or "").endswith(".lean")]
+    return (f"{project}/{MODULE}.lean no longer exports {', '.join(lost)} as it did for this proof. "
+            "Write it again with praxic export") if lost else None
+
+
+def _own_modules(folder, spec):
+    """Modules of the project that ``Praxic.lean`` imports, also through others. {module: whether it is there}"""
+    found, todo = {}, list(spec["imports"])
+    while todo:
+        if (module := todo.pop()) not in found:
+            path = folder / Path(*module.split(".")).with_suffix(".lean")
+            found[module] = path.is_file()
+            todo += _imports(path.read_text()) if found[module] else ()
+    return found
+
+
+def _lost_modules(folder, spec, facts):
+    now = _own_modules(folder, spec)
+    own = set(facts.get("export", {}).get("modules", ()))
+    if not any((folder / f).exists() for f in ("lakefile.lean", "lakefile.toml")):
+        # Without packages, whatever does not come with Lean has to be here.
+        own |= {m for m in now if m.partition(".")[0] not in ("Init", "Lean", "Std", "Lake")}
+    return sorted(m for m, there in now.items() if m in own and not there)
+
+
+def packages(study, facts):
+    """Lake downloads these, so a study only says which ones."""
+    manifest = _folder(study, facts["project"]) / "lake-manifest.json"
+    if "imported" in facts or not manifest.is_file():
+        return None
+    try:
+        names = [p["name"] for p in json.loads(manifest.read_bytes())["packages"]]
+    except (ValueError, KeyError, TypeError):
+        names = ["see lake-manifest.json"]
+    return f"Lean packages of {facts['project']}: {', '.join(names)}" if names else None
+
+
 def _imports(text):
     return re.findall(r"^\s*(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?(\S+)", text, re.MULTILINE)
 
@@ -313,7 +419,9 @@ def check(study, folder, *, proves=None):
         raise Error(f"{', '.join(sorted(bad))} still contains sorry")
     theorems = [t for t in theorems if t["name"] not in unfinished]
     facts = {"lean": version, "project": _relative(study, folder),
-             "seconds": round(time.monotonic() - start, 3)}
+             "seconds": round(time.monotonic() - start, 3),
+             **({"export": {"names": spec["names"], "imports": spec["imports"], "modules": sorted(
+                 m for m, there in _own_modules(folder, spec).items() if there)}} if spec else {})}
     with study.edit():
         if spec and _render(study, spec, folder) != (texts[MODULE].decode(), names):
             raise Error("Something that the proofs use changed during the check. Try again")

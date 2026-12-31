@@ -14,7 +14,9 @@ Praxic work together is on the [project page](../../docs/architecture.md).
 ## Three kinds of records
 
 A study consists of **data**, **operations** and **rules**. `study.db` has one table for
-each. `digests.db` next to it is only a cache for the digests of files.
+each. `digests.db` next to it is only a cache for the digests of files. The table `imported`
+is no part of the graph. It keeps what imports brought, for
+[the next import](../../docs/architecture.md#copying-between-studies).
 
 - **Data** is a name with contents.
 - **An operation** has something it does, inputs and outputs. It is *declared* or it has

@@ -166,6 +166,9 @@ def _workers(info):
 
 def status(r):
     yield f"{r['study']}: " + ", ".join(f"{n} {k}" for k, n in r["size"].items())
+    if "part" in r:
+        yield from _part(r["part"])
+        yield "  Use praxic verify to see what it lacks"
     yield from _warnings(r)
     for batch, reason in r["unreadable"].items():
         yield f"Batch {batch} is unreadable: {reason}"
@@ -462,18 +465,85 @@ def compare(r):
 def verify(r):
     count = r["checked"]
     yield f"Checked {count} distinct stored {'copy' if count == 1 else 'copies'}."
+    if r["lacks"]:
+        yield "This study lacks something:"
+        yield from (f"  {line}" for line in r["lacks"])
     if r["missing_sources"]:
         yield "Missing source files"
         yield from (f"  {name}: {path}" for name, path in r["missing_sources"].items())
         yield "Copy the missing files or update their paths with praxic file NAME PATH"
     if not r["intact"]:
         yield "Some stored copies are damaged. Delete them and run again:"
-    elif r["complete"]:
+    elif r["data_complete"]:
         yield "All stored copies are intact. Source files are present."
     yield from (f"  {d['data']}: {d['copy']}" for d in r["damaged"])
     if r["deleted"]:
         yield f"No bytes kept for {', '.join(r['deleted'])}"
         yield "Bring back a result with: praxic run NAME"
+    yield from _gaps(r)
+
+
+def _few(names):
+    return ", ".join(names[:_FEW]) + (f" and {len(names) - _FEW} more" if len(names) > _FEW else "")
+
+
+def _gaps(r):
+    if r["missing_logs"]:
+        yield f"No intact log for {_few(r['missing_logs'])}"
+    if r["missing_commands"]:
+        yield f"The final command was not recorded for {_few(r['missing_commands'])}"
+    if r["installed_programs"]:
+        yield "Started from the machine and not in the study. What they load or start themselves is not known:"
+        yield from (f"  {label}: {_few(names)}" for label, names in r["installed_programs"].items())
+    for name, why in r["unchecked_proofs"].items():
+        yield f"Proof of {name}: {why}"
+    if "part" in r:
+        yield from _part(r["part"])
+
+
+def _part(note):
+    what = _few(note["results"]) if "results" in note else "the whole study"
+    yield f"Taken from {note['from']} on {note['host']} at {note['taken']}: {what}"
+    for name, work in note.get("unfinished", {}).items():
+        yield f"  {name} was {work['state']} there in batch {work['batch']}. Its result is not here"
+    for pool in note.get("unknown_pools", ()):
+        yield f"  Pool {pool} could not be read there. It may hold newer results"
+    if damaged := note.get("damaged"):
+        yield f"  Left out because the copy there was damaged: {_few(list(damaged.values()))}"
+    if "earlier" in note:
+        yield "  That study was a part too:"
+        yield from (f"  {line}" for line in _part(note["earlier"]))
+
+
+def imported(r):
+    yield f"Imported {r['data']} data under {r['imported']}/."
+    if older := r.get("older"):
+        yield (f"This version was taken at {older['taken']}, and the last import brought one from {older['last']}. "
+               "What changed in between is as it was before, including withdrawals")
+    for key, label in (("kept_from_here", "Changed here, so yours stays"),
+                       ("no_longer_withdrawn", "Withdrawn by an earlier import, and not any more"),
+                       ("replaced_results", "Results of runs here that theirs replaced"),
+                       ("came_back", "Removed here, but there again now. Withdraw what should not count"),
+                       ("no_longer_there", "Gone there, but still here"),
+                       ("not_in_this_part", "From earlier imports, and not in this part"),
+                       ("created_tags", "Tags created by this import"),
+                       ("kept_tags", "Tags that differ from theirs now and stay as they are here")):
+        if r[key]:
+            yield f"{label}: {_few(r[key])}"
+    for name, maker in r["released"].items():
+        yield f"{maker} no longer makes {name} there"
+    for name, tags in r["lost_tags"].items():
+        yield f"{name} is gone, and with it your tags {', '.join(tags)}"
+    if r["copies_missing_there"]:
+        yield f"{r['copies_missing_there']} stored copies are missing there"
+
+
+def extract(r):
+    yield f"Wrote {r['folder']} with {r['data']} data and {r['operations']} operations."
+    if r["not_current"]:
+        yield "Not up to date, as in this study:"
+        yield from (f"  {name}: {state}" for name, state in r["not_current"].items())
+    yield from verify(r)
 
 
 def tag(r):
@@ -578,8 +648,8 @@ def show(result):
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
     "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
-    "verify": verify, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
-    "inherit": map_, "collect": collect, "add": add, "submit": submit, "show": show,
+    "verify": verify, "extract": extract, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
+    "inherit": map_, "import": imported, "collect": collect, "add": add, "submit": submit, "show": show,
     "tag": tag, "untag": tag, "tags": tags,
 }
 

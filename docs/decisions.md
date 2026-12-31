@@ -336,7 +336,7 @@ Copying only `.praxic` passed verification but left a study without its
 source files. `verify` now lists missing sources and fails for an incomplete
 copy. It still leaves freshness to `check`, since editing an input is a
 normal part of research. Restoring an old stored input automatically could
-hide a newer one. Revisit when studies have a portable export format.
+hide a newer one. A [part](#r67-a-part-of-a-study-is-a-study-2026-12-30) brings the files along.
 
 ### Report the names and hashes of exported bytes (2026-12-30)
 
@@ -346,7 +346,7 @@ name beside the existing file map, even for missing or changed exports.
 For a claim this covers the exported text. The graph also counts its
 Lean statement, which made a freshly saved text fail its own check.
 Avoid writing an extra manifest into a directory chosen by the user.
-Revisit when a review must carry the graph and its run records too.
+A review that needs the graph and its runs too can use `extract`.
 
 ## R27. Capture module settings in the template (2026-12-27)
 
@@ -418,6 +418,9 @@ only the version that wrote them can read them.
 
 Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30). It keeps the
 pools of format 11, so open pools of that format carry over.
+
+Format 13 (2026-12-31) adds the record of [what imports brought](#r67-a-part-of-a-study-is-a-study-2026-12-30).
+Pools and tags carry over.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -756,6 +759,106 @@ then skip familiar assumptions.
 We rejected leaving out everything behind a hidden step, because one tag could then hide a
 doubtful input. Revisit `affects` if hidden dead ends make its answers too long to read.
 
+## R67. A part of a study is a study (2026-12-30)
+
+`praxic extract FOLDER RESULTS...` writes results and everything they rest on as an
+ordinary study with the same names. Checking, continuing and importing it need
+nothing new. Without names it copies the whole study. It keeps the promise
+`parts-stand-alone`.
+
+- **It takes whatever can change an answer**: whole operations with all their outputs,
+  templates with everything said about them, claims that do not count at the
+  moment, and what each claim was made for. Leaving out a sibling output or an unused claim makes
+  a smaller part, but then `map`, `confirm` or a new run can answer differently.
+  A claim on a template brings its evidence along even if one operation overrides it.
+- **Files are copied as they are now**, and the stored bytes a run used come along
+  too. So a file edited since the run shows as out of date in both studies.
+  Files from outside go under `outside/` with their full path.
+- **`verify` says what is missing, in every study.** It works this out from the records,
+  so it stays right after someone changes the part. Only what the records cannot show is written
+  into `.praxic/part.json`: where the part came from, work that was unfinished there,
+  and copies that were damaged.
+- **`lacks` covers every known gap, and `data_complete` only the data.** The field was called
+  `complete`, which readers took to mean that nothing is missing. Now one list has a
+  line for each kind of gap, so nobody has to know the other fields. The
+  exit code of `verify` follows `data_complete`, because almost every study uses some installed
+  program and would always fail. `extract` exits with 0 when it wrote the part, because
+  a part with gaps is still what was asked for.
+- **Logs and failures belong to what is copied**, also by `import`. Their files are
+  stored by digest in `.praxic/logs`, apart from `blobs`, so that `drop` cannot delete a log
+  that happens to equal a result.
+- **The states in the part are compared with the original before it gets its name.** A
+  file edited in the middle gives an error and no part.
+- **Every import records what it brought** (format 13), and a part takes that record along. The
+  next import compares it with both studies. If one side changed something, that
+  side counts. If both did, the import is refused as a whole. So a judgment taken back there no longer
+  supports its claim here, and what somebody judged here stays.
+- **What belongs together is decided once.** An operation is compared with its outputs and rules, and a
+  claim with its text and judgment. We first compared each part by itself. Then Bob's
+  judgment of "A is faster" went on to support "B is faster", and a rule could end up on an
+  operation it was not made for. For the same reason an import is refused if a rule would
+  go on with a claim that says something else than when the rule was made. Deciding once refuses some imports that could be merged, but it never
+  makes a combination that nobody looked at.
+- **A rule from there is no exception.** An imported operation could stay behind when a part brought only
+  the claim with a new text. Its result then counted as current with a wrong value. Now that import is refused.
+  This also holds for rules on judgments and proofs, which are decided together with their claim.
+- **What stays must have all it names.** An operation changed here could go on using a name that was gone
+  there, and `status` crashed. We now look for users before a name goes, and check
+  the whole outcome again before anything is kept.
+- **Names without a record of an import are yours.** For studies from before format 13 we first worked out what
+  had been imported. That replaced a value in a study that never imported anything. Importing the same
+  version again records it, so a separate way to adopt names can wait until someone needs it.
+- **Every withdrawal that an import ends is named.** Comparing times cannot show which version is older, because an
+  old part can be taken out again today.
+- **An import inside `study.edit()` is refused**, like other changes to stored files.
+- **A withdrawal here is no side of a comparison.** It only ends with a restore here. Doubt should
+  not go away because somebody else had the same doubt and lost it.
+- **What was removed here comes back, and the report names it.** We considered keeping it away. But
+  removing yours is how you accept theirs after a refusal, and other imported results may need the
+  name. Who wants to reject a result can withdraw it, and that also says why.
+- **Tags never stop a part or an import** (2026-12-31), because no result depends on them. A part has the tags of
+  what it takes, with their notes and whether they hide. An import puts its prefix before theirs as in
+  [R65](#r65-one-condition-for-tags-and-states-2026-12-30), so if both sides say "final" and mean different things
+  there are two tags, `final` and `review/final`. Only a tag you had already called `review/final` can meet theirs. Then your
+  meaning stays and `kept_tags` names it.
+- **A tag of theirs that you took off stays off.** Other things that were removed here come back, since they may be
+  needed or are how a refusal is resolved. Neither holds for a tag. Your own tags stay also if the
+  name becomes something else, and `lost_tags` names them if it goes.
+- **A selected part says nothing about data it leaves out** (2026-12-31). Counting earlier imports'
+  assignments on those data made `kept_tags` report differences whenever two parts shared a tag.
+  Ignore those assignments unless someone here also put the tag there.
+- **An unused tag can come back** (2026-12-31). We remember assignments by data name, so we cannot tell
+  a deleted unused tag from a new one. We list both in `created_tags`. Revisit storing a separate
+  history for tags if researchers need to keep unused tags out across imports.
+- **A part of the whole study includes hidden data, and one chosen by a condition does not** unless asked. Hiding is
+  for views, and a copy of everything that lacks something would surprise. What a result rests on comes along
+  either way. `hidden` in the report names both what was left out and what is included.
+  A condition that matches nothing is an error, because no folder was written.
+- **Results of commands are not refused.** If both sides ran an operation, the import keeps
+  yours while it is up to date, unless theirs changed since the last import and is up to date too. The other run
+  stays stored until `clean`, so a plan can still reuse it.
+- **A refused import leaves nothing behind**, not even copied bytes, because someone may have dropped
+  those on purpose. This holds for refusals and errors, not if the process is killed while
+  files get their names.
+- **Earlier runs that a plan would reuse come along**, for each result alone and for all together, in their order, so finished work does not
+  run again and the same repeat of a measurement is reused.
+- **A part is never written where it could change the original**: not into `.praxic`, where a declared
+  file is or is missing, or inside a Lean project. Links are followed first.
+
+We first told imported results from local ones by the label on their run. That was wrong for operations
+without a run, for failures, and for local work in a study that had itself been
+taken out of another. We rejected letting the newer side win, because it silently drops a judgment.
+
+We rejected `import --only RESULT`, because a part does the same and also serves a
+reviewer. We rejected a separate review format or an archive with a manifest, because every
+command would have to learn it. We rejected refusing a part that is
+incomplete or out of date, because a reviewer often needs just that. We rejected
+updating a part in place, because someone may have continued it. Write a new one and
+import that under the same prefix.
+
+Look at this again if parts get too large because of what templates bring along, if copying large
+files hurts, or if imports should copy source files too.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -872,26 +975,12 @@ Remove an entry when it is decided, and add a decision if it needs one.
   about whether a prediction held needs that exact text as evidence.
   Before adding this feature, decide how to show a new note on a request
   that reused an older run.
-- **Portable study copy** (2026-12-28). A flight judge needed a sibling
-  folder as well as the study. Could a single snapshot include external
-  sources and preserve their visible names? Decide how to distinguish
-  missing sources from older stored bytes before automating this. For now,
-  inspect `sources` in `praxic --json verify`, copy the study and its sources
-  together, then run `verify` and `check` on the copy.
-- **Import one result** (2026-12-28). A solver agent wanted one binary
-  from a 229-item study. Should `import --only RESULT` bring in a frozen
-  snapshot, or refresh its producers and supporting claims each time?
-  Prefer refresh under the same prefix, propagating withdrawals and
-  preserving local withdrawals. A frozen copy could silently keep relying
-  on a withdrawn claim. Until we decide how to handle changed dependencies
-  on refresh, import the whole study, or save the file and its trace as
-  separate inputs when a human will check the evidence.
 - **Reviewing a run** (2026-12-28). Judges want command lines and digests
   in traces and an easier way to audit a batch. A current template can
   differ from the one used. Replacing a program with a later build of
   identical bytes also changes where a trace leads. Decide whether to
   keep the original input names alongside the contents for each run.
-  Until then keep scripts in Git, copy the study before editing and inspect
+  Until then keep scripts in Git, take the result out with `extract` before editing and inspect
   `show RESULT`, `show OPERATION` and `collect BATCH` together.
 - **Repeated CLI startup** (2026-12-28). Eleven short invocations took
   about 40 seconds on shared storage. Measure startup and file access on
@@ -954,9 +1043,6 @@ Remove an entry when it is decided, and add a decision if it needs one.
   made for. A template could name its program and make that the default.
 - **Who confirmed** (2026-12-27). Confirming a claim without a judgment, after its
   program changed, leaves no name.
-- **Imported withdrawals stay** (2026-12-27). If a claim is restored in the original
-  study, importing again does not restore it here. Nothing records whether the
-  withdrawal came from there or was made here. Until then, call `praxic restore`.
 - **An error caught inside a larger edit** (2026-12-27). In Python, a failed step inside
   `with study.edit():` that you catch can leave half of its changes, and an identical
   retry of a refused cycle can then appear unchanged and slip through. Let the error

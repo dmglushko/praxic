@@ -318,12 +318,12 @@ class CommandLine(StudyCase):
         shutil.copytree(original / ".praxic", self.root / ".praxic")
         report = self.call("verify", code=1)
         self.assertTrue(report["intact"])
-        self.assertFalse(report["complete"])
+        self.assertFalse(report["data_complete"])
         self.assertEqual(report["missing_sources"], {"matrix": "matrix.txt", "solver.py": "solver.py"})
         self.assertIn("matrix.txt", self.text("verify", code=1))
         shutil.copy(original / "solver.py", self.root)
         self.write("matrix.txt", "changed")
-        self.assertTrue(self.call("verify")["complete"])
+        self.assertTrue(self.call("verify")["data_complete"])
         self.assertFalse(self.call("check", code=1)["current"])
 
     def test_a_failed_run_has_its_own_exit_code(self):

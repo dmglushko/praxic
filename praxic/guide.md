@@ -157,7 +157,11 @@ For a single file or one side of a comparison, choose one output.
 Data names take precedence over template names.
 Use explicit data names to drop bytes or withdraw or restore data.
 
-- `praxic verify` checks distinct stored copies and looks for missing sources.
+- `praxic verify` checks distinct stored copies and says what the study does not
+  hold. In JSON, `lacks` has one line for each kind of gap: missing sources, deleted
+  or damaged bytes, lost logs, installed programs, proofs that cannot be checked again here. It is empty
+  only if no gap is known. The other fields name the results concerned. `data_complete` and exit 0
+  only mean that all declared files and stored bytes are there and undamaged.
   `praxic check [NAMES...]` counts data names. Exit 0 means all are
   `current` or `assumed` (a claim without support). Exit 1 means at least
   one is missing, withdrawn, unsupported, waiting on inputs, out of date,
@@ -625,6 +629,44 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 
 ## Hand over and combine
 
+### Give someone a part of a study
+
+```bash
+praxic extract /tmp/review safe        # a claim, a result or an operation, or several
+praxic --root /tmp/review status
+praxic --root /tmp/review verify       # what it lacks
+praxic --root /tmp/review trace safe
+```
+
+The new folder is an ordinary study with the same names. It holds everything `safe`
+rests on: files, programs, runs with their commands and logs, claims, judgments and
+their evidence. The reviewer needs neither your study nor your files, and can change, run
+or judge things there. Your study stays as it is. Without names you get the whole study.
+A [condition](#choose-data-by-tag-and-state) works too: `praxic extract /tmp/paper --select 'final and current'`.
+
+- `praxic extract DIR` starts relative folders at the study, like `save`. The folder must be new.
+- Results can be out of date, failed or never run. The report lists
+  those under `not_current`, and the part gives the same states and reasons.
+  Work still running is noted, but its results are not included.
+- Your files are copied as they are now. If one changed after the run, the part also
+  has the bytes that the run used. Files from outside the study go under `outside/`.
+- An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it
+  does not compile without them. Then `praxic prove` works in the part too.
+- `extract` exits with 0 once the folder is written, even if something is missing. For a script, use the
+  exit code of `verify` in the new folder.
+- Tags come along with their notes. If a tag hides something in the part, the report says so under
+  `hidden`. A condition leaves hidden matches out and counts them, unless you ask for them. The whole study includes them.
+- If the program that Praxic started was installed on the machine, `verify` names it. It is not
+  copied. What it loads or starts itself is unknown to Praxic.
+- To bring a part into another study, use `praxic import /tmp/review checked`. Keep the
+  folder, because the files stay there. For a newer version, extract to
+  another folder and import that under the same prefix. Changes and withdrawals then reach what you
+  built on it. See [Import a study](#import-a-study) for what happens to your own changes.
+
+In Python: `study.extract("/tmp/review", ["safe"])`.
+
+### Switch to another version of Praxic
+
 **Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
 ones. Keep both versions installed separately.
@@ -643,12 +685,54 @@ ones. Keep both versions installed separately.
    switching. Use `collect ID` for old failures. Upgrading does not rebuild
    the failure history used by `check`.
 
-`praxic import upstream base` copies the graph under `base/`. Import again
-to propagate changes and withdrawals. Source files stay in place. To move
+### Import a study
+
+`praxic import upstream base` copies the graph under `base/`, with logs, failures and earlier
+runs that can be reused. Import again to propagate changes and withdrawals. You can work under
+`base/` too. Praxic records what each import brought and compares:
+
+- What changed only there is updated here, and what changed only here stays. The report lists
+  yours under `kept_from_here`.
+- What changed on both sides is refused. An operation counts as one thing, together with its
+  outputs and rules. So does a claim with its statement and its judgment or proof. If you judged
+  a claim, or named it as the reason of a rule, and they changed its text, you have to look again. Nothing is
+  imported then, and the message says what to do.
+- What you withdrew stays withdrawn until you restore it, whatever happens there.
+- What you removed comes back if it is still there, and `came_back` names it. That is also how
+  you take theirs after a refusal: remove yours and import again. To reject something
+  for good, withdraw it.
+- If you ran an imported operation yourself, your result stays while it is up to date, unless
+  theirs changed since the last import and is up to date too. This is not about which run is later. If theirs
+  replaces yours, it is listed under `replaced_results`.
+- If a note changed on both sides, yours stays and is listed under `kept_from_here`.
+- `released` lists results that lost the operation behind them, because it no longer
+  makes them there. If it got another name there, the old one is removed here, unless you still use it.
+  Then the import is refused.
+- `no_longer_there` lists names that are gone there. They stay here. After importing a
+  part, `not_in_this_part` lists names that earlier imports brought and this one does not have.
+- `no_longer_withdrawn` lists everything that an import had withdrawn and that counts again now.
+- `older` appears if you import a version that was taken before the last one you imported. It
+  puts everything back as it was then. This compares the times when parts were taken, so it
+  misses a new part of an old part.
+- A claim that says something else now is refused if an imported operation relies on it and is not in this part.
+  Take a part that has both.
+
+Import outside `study.edit()`. If an earlier Praxic made the imports in your study, names that differ from
+theirs count as yours and the import is refused. Import the version you have once more first. It is
+equal, so Praxic knows from then on where it came from. Or use another prefix.
+
+Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.
 Tags come along as `base/TAG`, so their "final" stays apart from yours. A hidden
 tag stays hidden until you `tag base/TAG --show`. Importing again updates only
 which data the import tagged. Tags you add to imported data stay, also a `base/` tag that the import
 had already put there. A note from the other study is taken over only while the tag has none here,
-so your own `--about` stays and theirs does not follow later edits. An odd prefix works too, in double quotes if it has parentheses.
+so your own `--about` stays and theirs does not follow later edits. If you take an imported tag off some data, it
+stays off. If you delete an unused tag, importing the whole study brings it back with its note
+and visibility. The report lists each tag the import creates under `created_tags`.
+`kept_tags` names each incoming tag whose note, visibility or set of tagged data differs here,
+even if you put it on data outside the import. For data outside a selected part, assignments
+made only by earlier imports under the same prefix do not count as differences.
+`lost_tags` lists your own tags on names that are gone.
+An odd prefix works too, in double quotes if it has parentheses.

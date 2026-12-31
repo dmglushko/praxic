@@ -30,9 +30,10 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 12
-OLDER = 9, 10, 11  # these can be read, and the first change makes them current
+VERSION = 13
+OLDER = 9, 10, 11, 12  # these can be read, and the first change makes them current
 WITH_POOLS = 11  # the first format that keeps the state of the pools
+WITH_TAGS = 12
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -123,6 +124,17 @@ CREATE TABLE tagged (
     PRIMARY KEY (data, tag, source)
 ) STRICT, WITHOUT ROWID
 """
+# What imports brought, as it was in the other study. The next import compares it with
+# both studies to tell a change there from work done here, see parts.py.
+IMPORTED = """
+CREATE TABLE imported (
+    name TEXT PRIMARY KEY,              -- of data, a template or an operation
+    prefix TEXT NOT NULL,
+    was TEXT NOT NULL,                  -- as JSON, see _shape in parts.py
+    withdrew INTEGER NOT NULL,          -- 1 if the import withdrew it here, 0 if that or its end was done here
+    taken TEXT NOT NULL                 -- when the other study was like this
+) STRICT
+"""
 _DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
@@ -158,6 +170,7 @@ class Records:
                     self._create(SCHEMA)
                     self._create(POOLS)
                     self._create(TAGS)
+                    self._create(IMPORTED)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
         if (version := self.version) not in (*OLDER, VERSION):
             raise Error(f"This study uses format {version}, but Praxic reads {OLDER[0]} to {VERSION}. "
@@ -179,7 +192,9 @@ class Records:
                 if (version := self.version) in OLDER:
                     if version < WITH_POOLS:
                         self._create(POOLS)
-                    self._create(TAGS)
+                    if version < WITH_TAGS:
+                        self._create(TAGS)
+                    self._create(IMPORTED)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
@@ -202,7 +217,7 @@ class Records:
         for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
             self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
         self.tags, self.tagged = {}, {}  # {tag: {hidden, about}}, {data: {tag: {source}}}
-        if self.version == VERSION:  # earlier formats have no tags
+        if self.version >= WITH_TAGS:
             for row in self.db.execute("SELECT * FROM tag ORDER BY name"):
                 self.tags[row["name"]] = {"hidden": bool(row["hidden"]), "about": row["about"]}
             for row in self.db.execute("SELECT * FROM tagged ORDER BY data, tag"):
@@ -405,6 +420,37 @@ class Records:
             "INSERT INTO operation (name, does, inputs, outputs, happened) VALUES (?, ?, ?, ?, ?)",
             name, does, *map(json.dumps, (inputs, outputs, facts))).lastrowid
 
+    def add_log(self, key, log):
+        """Attach the log of a run that came without it. Nothing else about a run ever changes."""
+        run = self.run(key)
+        if "log_copy" not in run["facts"]:
+            facts = {**run["facts"], "log_copy": log}
+            self._change("UPDATE operation SET happened = ? WHERE id = ?",
+                         json.dumps({**facts, "finished": run["finished"]}), key)
+            self._runs[key] = {**run, "facts": facts}
+
+    # Imports
+
+    def imported(self):
+        """{name: what the last import brought}. Before format 13 this was not recorded."""
+        if self.version != VERSION:
+            return {}
+        return {row["name"]: {"prefix": row["prefix"], "was": json.loads(row["was"]),
+                               "withdrew": bool(row["withdrew"]), "taken": row["taken"]}
+                 for row in self.db.execute("SELECT * FROM imported")}
+
+    def put_imported(self, rows):
+        """Replace all that is recorded."""
+        self._change("DELETE FROM imported")
+        for name, row in rows.items():
+            self._change("INSERT INTO imported VALUES (?, ?, ?, ?, ?)",
+                         name, row["prefix"], json.dumps(row["was"]), int(row["withdrew"]), row["taken"])
+
+    def decided_here(self, name):
+        """Whether this data counts was decided here, so no import may change that."""
+        if self.version == VERSION:
+            self._change("UPDATE imported SET withdrew = 0 WHERE name = ?", name)
+
     def drop_unused_runs(self):
         used = {row["run"] for row in self.data.values()}
         self._runs = {key: run for key, run in self._runs.items() if key in used}
@@ -422,7 +468,7 @@ def _declared(name, does, inputs, outputs):
 
 def _happened(row):
     facts = json.loads(row["happened"])
-    return {"id": row["id"], "recipe": row["does"], "inputs": json.loads(row["inputs"]),
+    return {"id": row["id"], "origin": row["name"], "recipe": row["does"], "inputs": json.loads(row["inputs"]),
             "outputs": json.loads(row["outputs"]), "facts": facts, "finished": facts.pop("finished")}
 
 
