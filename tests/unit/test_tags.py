@@ -644,6 +644,121 @@ class Accounting(AccessCase):
         self.assertEqual(s.drop(select="final and not name:figure")["not_stored_results"], report["not_stored_results"])
 
 
+class ShortTrace(AccessCase):
+    """Leaving hidden data out of a trace is a choice, and the trace says what is gone."""
+
+    def setUp(self):
+        super().setUp()
+        s = self.study
+        s.file(self.write("f", "1"))
+        s.claim("familiar", "Rounding is fine")
+        s.template("join", ["sh", "-c", f"test ! -f {self.root / 'stop'} && cat {{x:path}} {{y:path}} > {{o}}"], outputs=["o"])
+        s.use("join", name="m", inputs={"x": "f", "y": "familiar"}, outputs={"o": "mesh"})
+        s.use("join", name="r", inputs={"x": "mesh", "y": "familiar"}, outputs={"o": "refined"})
+        s.use("join", name="g", inputs={"x": "refined", "y": "familiar"}, outputs={"o": "figure"})
+        s.run()
+
+    def short(self, name="figure", **options):
+        return self.study.trace(name, exclude_hidden=True, **options)
+
+    def test_the_default_and_a_study_without_hidden_data_stay_complete(self):
+        s = self.study
+        full = s.trace("figure")
+        self.assertEqual(self.short(), full)
+        s.tag("old", "mesh", "familiar", hide=True)
+        self.assertEqual(s.trace("figure")["steps"], full["steps"])
+        self.assertNotIn("hidden", s.trace("figure"))
+
+    def test_familiar_assumptions_are_counted_in_text_and_json(self):
+        s = self.study
+        s.tag("known", "familiar", hide=True)
+        report = self.report("trace", "figure", "--exclude-hidden")
+        self.assertEqual(report, self.short())
+        self.assertEqual([a["name"] for a in report["assumptions"]], ["f"])
+        self.assertEqual(report["hidden"], {"left_out": 1, "tags": {"known": 1}, "states": {"assumed": 1}})
+        self.assertEqual((report["assumptions_left_out"], report["steps"]["figure"]["left_out"]), (1, 1))
+        text = self.cli("trace", "figure", "--exclude-hidden")
+        self.assertIn("It rests on 1 assumption shown here and 1 left out:", text)
+        self.assertIn("figure <- g: refined, 1 hidden", text)
+        self.assertIn("Hidden: 1 item left out by tag (known 1). State: 1 assumed. Leave out --exclude-hidden", text)
+        self.assertNotIn("familiar", text)
+
+    def test_what_lies_behind_hidden_steps_stays(self):
+        s = self.study
+        s.tag("old", "mesh", "refined", hide=True)
+        report = self.short()
+        self.assertEqual(list(report["steps"]), ["figure"])
+        step = report["steps"]["figure"]
+        self.assertEqual((step["rests_on"], step["left_out"]), (["familiar"], 1))
+        self.assertCountEqual(step["through_hidden"], ["f", "familiar"])
+        self.assertEqual({a["name"] for a in report["assumptions"]}, {"f", "familiar"})
+        self.assertEqual((report["hidden"]["left_out"], report["hidden"]["states"]), (2, {"current": 2}))
+        self.assertIn("through what is hidden: ", self.cli("trace", "figure", "--exclude-hidden"))
+        # Data that you name are always there.
+        self.assertIn("mesh", self.short("mesh")["steps"])
+
+    def test_hidden_doubts_stay_and_the_verdict_is_the_same(self):
+        s = self.study
+        s.tag("old", "mesh", "refined", "familiar", "f", hide=True)
+        doubts = {
+            "stale": lambda: self.write("f", "2"),
+            "failed": lambda: (self.write("f", "1"), self.write("stop", ""), s.run("mesh", fresh=True)),
+            "withdrawn": lambda: s.withdraw("familiar", "Wrong"),
+            "missing": lambda: (s.restore("familiar"), (self.root / "f").unlink()),
+        }
+        expected = {"stale": {"mesh": "out of date", "refined": "waiting"},
+                    "failed": {"mesh": "current, last attempt failed"},
+                    "withdrawn": {"mesh": "unsupported", "refined": "unsupported", "familiar": "withdrawn"},
+                    "missing": {"f": "missing", "mesh": "out of date", "refined": "waiting"}}
+        for doubt, change in doubts.items():
+            change()
+            with self.subTest(doubt=doubt):
+                report = self.short()
+                included = {n: one["state"] for n, one in report["hidden"]["included"].items()}
+                if doubt != "failed":  # the failed attempt can still apply
+                    included = {n: state.partition(",")[0] for n, state in included.items()}
+                self.assertEqual(included, expected[doubt])
+                shown = {*report["steps"], *(a["name"] for a in report["assumptions"])}
+                self.assertLessEqual(included.keys(), shown)
+                self.assertEqual(report["state"], s.trace("figure")["state"])
+                text = self.cli("trace", "figure", "--exclude-hidden")
+                self.assertTrue(all(f"{n} (old; {state}" in text for n, state in included.items()), text)
+
+    def test_a_limit_does_not_let_a_problem_further_up_go_unnoticed(self):
+        s = self.study
+        s.tag("old", "mesh", "refined", "familiar", hide=True)
+        report = self.short(levels=1)
+        self.assertEqual(report["stopped_at"], ["refined"])  # nobody looked behind it
+        self.write("f", "2")
+        report = self.short(levels=2)
+        self.assertEqual(report["state"], s.trace("figure", levels=2)["state"])
+        self.assertEqual({n: one["state"] for n, one in report["hidden"]["included"].items()},
+                         {"refined": "waiting", "mesh": "out of date"})
+
+    def test_a_claim_that_does_not_count_stays_visible_in_a_hidden_step(self):
+        s = self.study
+        s.claim("same", "It does not matter")
+        s.ignore("x", because="same", given={"y": "familiar"}, operation="r")
+        s.claim("familiar", "Rounding is fine now")
+        s.run()
+        s.tag("old", "refined", "mesh", "same", hide=True)
+        report = self.short()
+        self.assertIn("does_not_count", report["steps"]["refined"])
+        self.assertIn("same does not count for mesh", self.cli("trace", "figure", "--exclude-hidden"))
+
+    def test_conditions_and_operations_pass_it_on(self):
+        s = self.study
+        s.tag("old", "mesh", "familiar", hide=True)
+        report = s.trace(select="name:figure or name:mesh", exclude_hidden=True)
+        self.assertEqual((report["selected"], report["hidden"]["left_out"]), (1, 1))  # mesh as a starting point
+        self.assertEqual(report["results"][0]["hidden"]["left_out"], 2)
+        text = self.cli("trace", "-s", "name:figure or name:mesh", "--exclude-hidden")
+        self.assertIn("Leave out --exclude-hidden", text)
+        self.assertIn("Add --include-hidden", text)
+        self.assertIn("either to include or to exclude",
+                      self.cli("trace", "-s", "current", "--exclude-hidden", "--include-hidden", code=2))
+
+
 class Pools(SlurmCase):
     def test_submit_and_add_take_a_condition_and_name_hidden_work(self):
         self.commands("echo {n:value} > {o}", 5)
