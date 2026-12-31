@@ -3,12 +3,13 @@
 import os
 import re
 import subprocess
+import time
 
 from ..store import Error
 from . import machines
 from .machines import Rejected
 
-_cluster = None  # stays the same while this process runs
+_cluster = None  # a name for the life of this process, or the next time to try after a failure
 _CLUSTERS = "SBATCH_CLUSTERS", "SLURM_CLUSTERS"
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
@@ -96,14 +97,22 @@ def _dependency(extra):
 def cluster():
     """The name of the Slurm cluster that this machine uses, or None if we cannot tell."""
     global _cluster
+    if isinstance(_cluster, float):
+        if time.monotonic() < _cluster:
+            return None
+        _cluster = None
     if _cluster is None:
         try:
             config = subprocess.run(["scontrol", "show", "config"], capture_output=True, text=True, timeout=10,
                                     env=_environment())
+            found = re.search(r"^\s*ClusterName\s*=\s*(\S+)", config.stdout, re.MULTILINE)
         except (OSError, subprocess.TimeoutExpired):
+            found = None
+        if not found:
+            # Checking many suppliers must leave time for the worker's next heartbeat.
+            _cluster = time.monotonic() + 30
             return None
-        found = re.search(r"^\s*ClusterName\s*=\s*(\S+)", config.stdout, re.MULTILINE)
-        _cluster = found and found[1]
+        _cluster = found[1]
     return _cluster
 
 

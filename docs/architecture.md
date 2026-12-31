@@ -103,9 +103,9 @@ Someone has to plan again after each decision, and workers cannot:
 
 - `Study.run` repeats plan, run and import until no decision adds work. Each round is
   a pool of its own.
-- `unattended.Follower` does it through the selected machine adapter. Every look takes the study lock,
+- `unattended.Follower` does it through the selected machine adapter. Each look takes the claim,
   collects the pools that work on its targets, plans, and adds what is ready
-  to its own open pool or submits a new one. What failed is not tried again
+  to its own open pool or reserves a new one. It releases the claim before submission. What failed is not tried again
   under the same recipe, inputs and limits. A command that was running when
   its job ended gets three allocations from one process.
 
@@ -184,7 +184,7 @@ bytes, or if it is the same output of the same command. New work is also refused
 
 **The log.** `supplies/1`, `2` and so on are write-once files in one order. Each
 says for some waits either where to look from now on or what the batch finally
-got. Clients under the study lock write the first kind, workers the second. The first final word on
+got. Clients with the claim write the first kind, workers the second. The first final word on
 a wait counts, so all workers use the same value. Whoever adds an entry must have
 read all earlier ones, or its number is taken. So the end of an old supplier
 can never be held against its correction, not even if a client's cached
@@ -335,8 +335,10 @@ see `workflow/state.py`:
 A change of the records can be refused as a whole, but moving or deleting a file
 cannot be undone. So only the holder of the **claim** does that. The one exception is a new pool. Its folder is
 new, so nobody else can touch it, and the change that adds its rows also reserves its operations. If someone
-else has them by then, deleted copies, or changed anything that the plan looked at, nothing is added, the folder goes,
-and the plan is made again. While a pool is active, no copies are deleted. Taking the claim is a change like
+else has them by then, deleted copies, or changed the work, nothing is added and the folder goes.
+A new plan can keep the prepared commands if the goals, decisions, reuse, repeats and waits
+still match. Check the supplier's machine and undisputed tickets again before reserving a job
+with a queue dependency. While a pool is active, no copies are deleted. Taking the claim is a change like
 any other, so one machine gets it. Processes of one machine also wait for each other
 [in turn](../praxic/graph/architecture.md#changes-from-several-machines). A holder counts as gone
 only if it ran on this machine, in this process namespace, and we can see that it no longer does. Everyone

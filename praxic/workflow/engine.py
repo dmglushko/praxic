@@ -27,7 +27,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .. import machine
@@ -136,8 +136,14 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
     """
     folder = folder or new_pool(home)
     folder.mkdir(parents=True)
-    if on_created:
-        on_created(folder)
+    try:
+        if on_created:
+            on_created(folder)
+    except BaseException:
+        # A Ctrl-C can arrive before the launcher learns which folder to clean up.
+        with suppress(OSError):
+            folder.rmdir()
+        raise
     if capacities is not None:
         extra["capacities"] = capacities
         extra.setdefault("machine", {"name": "slurm"})

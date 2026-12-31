@@ -272,6 +272,7 @@ class Records:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.loads = 0  # changes when something else than our own edits came in
+        self.before_upgrade = lambda: None  # Study also checks for work that still needs the old version.
         self.only_look = False  # whether a change needs more preparation first, see workflow/batches.py
         self.fence = None  # the claim that must still be ours, see workflow/state.py
         self._attempt = 0  # of the change that ``repeat`` is making
@@ -742,6 +743,9 @@ class Records:
         while self._number is None:
             with self.files.without_older_versions():
                 if not self.files.exists(0) and self._old == self.files.old_stamp():
+                    # The earlier check could precede an old client's last submission.
+                    # Here the snapshot is current and the old writer cannot start.
+                    self.before_upgrade()
                     self._save_base()
             self.refresh(now=True)
         if self._finished:

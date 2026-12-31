@@ -105,7 +105,9 @@ stdout. For a service with an API you can return a JSON object and implement
   partition might differ from where the worker ran.
 - A ticket is one printable string without whitespace or a leading hyphen.
   `123[4].server` works. It must identify this one request until collection.
-  Raise `praxic.workflow.machines.Rejected` only for an unambiguous refusal.
+  Raise `praxic.workflow.machines.Rejected` only in `submit` and only when
+  you know that the machine refused the request. Report invalid options
+  in `command` with `praxic.Error`.
   If a limit can pass when other jobs end, `Rejected(reason, later=True)`
   lets `praxic follow --machine NAME` wait and try again. Otherwise it stops
   on a refusal. For every uncertain reply, including a timeout, raise another exception.

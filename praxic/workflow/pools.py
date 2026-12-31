@@ -353,6 +353,44 @@ def submitting(record, place):
     return engine._running(process) is not False
 
 
+class Observations:
+    """A preliminary poll can save a second query. Its conflicts count even if the group changes."""
+
+    def __init__(self):
+        self.replies = {}
+        self.conflicts = {}
+
+    def clear(self):
+        self.replies.clear()
+        self.conflicts.clear()
+
+    def remember(self, pool, queue):
+        if conflicts := queue.disputes(pool.requests, {}):
+            self.conflicts[pool.batch] = pool.machine, conflicts
+
+    def save(self, state):
+        """Under the claim, keep new conflicts without replacing a later observation."""
+        if not self.conflicts:
+            return
+        records, receipts = state.active(), {}
+        for batch, (ref, conflicts) in self.conflicts.items():
+            record = records.get(batch.name)
+            if not record or record.machine != ref or not record.jobs:
+                continue
+            disputes = record.outcomes.get("disputes", {})
+            new = {job: conflicts[job] for job in record.jobs if job in conflicts and job not in disputes}
+            if new:
+                saved = {**record.outcomes, "disputes": disputes | new}
+                state.update(batch.name, outcomes=saved)
+                receipts[batch] = record, saved
+        self.conflicts.clear()
+        # As in poll(), record all conflicts before an unreadable receipt can interrupt us.
+        for batch, (record, saved) in receipts.items():
+            if batch.is_dir():
+                submission.announce(batch, record.jobs, record.request, saved, record.cluster,
+                                    before=state.records.check_fence)
+
+
 def poll(pools, state, *, collecting=False, independent=False, asked=None):
     """Check all selected jobs before importing or moving any batch."""
     for pool in pools:
@@ -370,12 +408,14 @@ def poll(pools, state, *, collecting=False, independent=False, asked=None):
         # else recorded in the meantime, even when the job IDs are unchanged.
         disputes = tuple(sorted((p.batch.name, job, label) for p in group for job, label in p.disputes.items()))
         key = ref["name"], ref.get("sha256"), tuple(sorted(selected.items())), tuple(sorted(recover.items())), check, disputes
-        if asked is not None and key in asked:
-            queue = asked.pop(key)
+        if asked is not None and key in asked.replies:
+            queue = asked.replies.pop(key)
         else:
             queue = machines.poll(ref, selected, recover=recover, check=check)
             if asked is not None and state.records.only_look:
-                asked[key] = queue
+                asked.replies[key] = queue
+                for pool in group:
+                    asked.remember(pool, queue)
         queues.update(dict.fromkeys(group, queue))
     records = state.active()
     # A later query can contradict an earlier receipt. Save every dispute even if one pool fails.

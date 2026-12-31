@@ -125,7 +125,7 @@ limits on CPUs, memory and concurrent jobs per user.
   of an input, or brought back one that was dropped. That is harmless, and `clean` removes it.
 - **Changes from another machine can show up late**, on NFS up to about a minute. Until
   then you read an older state. Edited source files can look unchanged for as long.
-- **One process at a time changes pools and stored copies**, on all machines together. If its
+- **One process at a time holds the claim** to change existing pools and remove stored copies. If its
   machine is lost, someone has to [confirm that](../praxic/guide.md#several-machines), because nothing
   tells a lost machine from a slow one. After a wrong confirmation, a process that still runs
   is refused at its next change, and copies that it was deleting come back. Another file step that
@@ -133,17 +133,19 @@ limits on CPUs, memory and concurrent jobs per user.
 - **A pool whose jobs are on two Slurm clusters is left to you.** Praxic never cancels or releases it by itself,
   because both clusters can use the same job numbers. Stop its jobs with `scancel --clusters`, then confirm that they ended.
 - **`judge` and `confirm` only notice changes during the call.** If someone changed the claim or its evidence
-  after you looked but before you called, your judgment is about the new state. Read them again right before.
+  after you looked but before you called, your judgment is about the new state. Give the text to
+  `judge`, or run `show` again right before and after.
 - **Do not export into the same folder from two processes.** `save` then can mix their files.
 - **Progress compares clocks.** How long ago a worker on another machine was active can be wrong if the clocks
   differ. Nothing is decided by it.
 - **Restarted containers, and machines on a network disk,** look like other machines
   after a restart. Confirm there too. Virtual machines cloned while running can look like one machine.
 - **A local pool can only be managed where it runs**, on the same machine and in the same process
-  namespace. If that is gone, verify that its processes have stopped
-  before using `collect POOL --confirm-ended`.
+  namespace. Others can edit the study and run other operations. If that namespace is gone,
+  verify that its processes have stopped before using `collect POOL --confirm-ended`.
 - **A process that you stop with Ctrl-Z in the middle of a change** makes others on the same machine
-  wait and then fail with `Busy`. Continue or end it. Other machines go on.
+  wait and then fail with `Busy`. If it holds a claim, other machines that need
+  that claim also wait. Continue or end the stopped process.
 - **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name, and
   refuses to submit to another cluster, for example with `--clusters` or `SBATCH_CLUSTERS`.
   It cannot do so if `scontrol show config` does not work when you submit. Then do not collect the pool from
@@ -164,12 +166,11 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 
 - **Something has to stay alive.** Workers cannot open the study, so another
   process has to read each decision. Locally that is `praxic run`. For submitted jobs it is
-  `praxic follow`, which has to run on the host that makes all changes, usually a
-  login node. If it dies, the jobs finish what they were given and then nothing
-  new starts until you run the same command again. If your site forbids small
+  `praxic follow` on any machine that can reach the jobs and the study, usually a
+  login node. If the last follower stops, the jobs finish what they were given and
+  nothing new starts until you run the command again. If your site forbids small
   long-running processes there, call `praxic submit` again after each `collect`,
-  or run `praxic run` inside one job. The node of that job is then the only host
-  that may change the study.
+  or run `praxic run` inside one job. Others can still work on the study.
 - **After a crash, `praxic run` first reports** the interrupted run and stops
   once. Use `praxic collect; praxic run TARGET` when you restart it automatically.
 - **`praxic run` works in rounds.** It reads decisions once everything of the
@@ -203,8 +204,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 - **If the connection breaks during `sbatch`**, `follow` cannot tell whether there is a job.
   It never submits the same work again by itself, and after ten minutes it needs you. See
   [what to do](../praxic/guide.md#keep-it-going-without-you).
-- **Use one `follow` for the same targets.** Two would share their pools, and the
-  first to finish closes them. The other then submits a new one.
+- **Two followers of the same targets can share pools.** When one closes a pool, the
+  other may need a new allocation. They take turns collecting and reserving work.
 - **After a kill, also by `systemctl stop`, nobody closes the pools.** Their jobs end by themselves
   after `--idle-seconds`, or go on once `follow` is started again.
 - **Tried only with a stand-in for Slurm.** Start with a small study on a real cluster.
@@ -235,9 +236,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   too early. Check the machine before retrying. A false active report can
   veto confirmation while the adapter still reports it. If the file is
   missing, including after moving it aside, stop jobs directly, verify
-  every worker stopped and use `collect POOL --confirm-ended` on the
-  submitting host. The worker stop marker alone cannot stop a job waiting
-  in the queue.
+  every worker stopped and use `collect POOL --confirm-ended`. The worker stop
+  marker alone cannot stop a job waiting in the queue.
 - **A spare worker may repeat a command** if shared storage temporarily
   hides a finished result. Make commands safe to repeat. Use a single
   worker if a second execution is costly.
@@ -247,7 +247,6 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   workers stopped before using `collect POOL --set-aside`. This keeps the files
   but releases the pool without importing missing results. You may then need
   to compute those inputs again.
-- **A local run on another host** stops all changes to the study until it ends.
 - **A job stuck in `COMPLETING`** still counts as running, so even
   `--confirm-ended` waits until Slurm clears it.
 - **If neither `squeue` nor `sacct` answers**, `cancel` stops the jobs by number
@@ -310,9 +309,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   a small pool on your site before relying on its filesystem.
 - **Slow scheduler polls** can keep others from changing pools for more than two
   seconds. Another caller can then get `Busy` even for independent work.
-  Retry after the poll finishes. Queue inspection and job ID recovery
-  share the lock so nobody can archive or replace a batch while the
-  collector is deciding whether it has ended.
+  Retry after the poll finishes. A preliminary check can read the queue
+  without a claim. Recovering a job ID or retiring a pool needs the claim.
 - **Repeated CLI startup** can be slow on shared storage. Open a study
   once in Python to [collect, check and save](../praxic/guide.md#keep-a-pool-or-collector-running-after-an-agent-exits).
 - **Empty failure logs** can result from a script redirecting its own
@@ -370,7 +368,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   capacity for downstream work and failover. They cannot predict queue
   delays or preempt smaller commands. Split costly stages if necessary.
   An unknown supplier can keep dependents waiting until walltime.
-  Poll `collect` from the submitting host. If Slurm forgot a job,
+  Poll `collect` from a host on the same cluster. If Slurm forgot a job,
   independently verify every worker stopped before using
   `collect POOL --confirm-ended`.
 - **Partition memory limits** are not checked before submission. Compare
@@ -419,9 +417,6 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   as null with a warning. Use text, `--csv`, Python or `praxic read RESULT` to see
   them. To retain all digits when reading JSON in Python, use
   `json.loads(text, parse_float=Decimal)` with `Decimal` from `decimal`.
-- **`confirm` and `judge` cannot know what you read before the call.** If someone
-  rewords a claim between your `show` and your `confirm`, you confirm the new words.
-  Give the text to `judge`, or run `show` again right before and after.
 - **Judgments and proofs from before 31 December 2026** do not say which words were the text of a claim
   and which its Lean statement. If either has several lines, they need one more
   `confirm` or `prove`. Praxic assumes that a claim with one line of each had them
@@ -448,8 +443,9 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   results should rest on it.
 - **Tags belong to a name, not to a version.** After a rerun with other inputs, `final` is still
   there. Check the state, and `save` a version you want to freeze.
-- **Removing an operation leaves the values given inside it**, such as `solve-17.panels`. They
-  show up in views again even if a hidden tag was on the results. Remove them by name.
+- **Removing a step chosen by a decision also removes its inline values.** For other
+  operations, values such as `solve-17.panels` stay and become visible again even if
+  the results had a hiding tag. Remove those values by name.
 - **`kept_tags` compares only tags in the incoming study.** If a selected part no longer contains
   a tag, the report misses local assignments of it. Import the whole study to see them if the tag
   still exists there. If someone deleted or renamed it there, the report omits the old name.

@@ -432,7 +432,9 @@ def goes_on(study, root, number, did):
     end = time.monotonic() + 30
     for pool in study.batches.active():
         report = study.collect(pool.name)[pool.name]
-        while report["running"] and "unconfirmed" not in report:
+        # A job can have started while its receipt and heartbeat are still arriving.
+        brief = time.monotonic() + 1
+        while report["running"] and ("unconfirmed" not in report or time.monotonic() < brief):
             assert time.monotonic() < end, f"{pool.name} never ends: {report}"
             time.sleep(0.02)
             report = study.collect(pool.name)[pool.name]

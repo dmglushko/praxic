@@ -12,7 +12,7 @@ import time
 
 from .store import Error, dumps
 from .twins import Known
-from .workflow import engine, failures, machines, submission
+from .workflow import engine, failures, machines
 from .workflow.batches import Outdated
 
 TRIES = 3  # allocations that may end while a command runs before we give up on it
@@ -57,11 +57,12 @@ class Follower:
                 try:
                     self._launch()
                     since = None
-                except Outdated:
-                    continue  # Another machine changed the plan before we reserved it.
                 except _Fatal as exc:
                     raise exc.__cause__ from None
-                except (Error, OSError, sqlite3.OperationalError) as exc:
+                except (Error, OSError, sqlite3.OperationalError, Outdated) as exc:
+                    if isinstance(exc, Outdated):
+                        exc = Error("The plan changed before work could be reserved. Checking again")
+                        self._deliver()
                     now = time.monotonic()
                     if isinstance(exc, machines.Rejected) and self._working():
                         since = None  # The limit can pass when one of these ends.
@@ -75,6 +76,14 @@ class Follower:
                 time.sleep(every)
         finally:
             self._close()
+            self._deliver()
+
+    def _deliver(self):
+        """Each look and close starts a new delivery. Keep all reports until the caller has them."""
+        batches = self.study.batches
+        for pool, report in self.reports.items():
+            batches.deliver_report(pool, report)
+        batches.hand_over()
 
     # Pools ------------------------------------------------------------------
 
@@ -119,8 +128,8 @@ class Follower:
         """Look at everything once. Submit a new pool if ours cannot take the work."""
         study, plans = self.study, []
 
-        def once():
-            plans.append(self._advance())
+        def once(size):
+            plans.append(self._advance(size))
             return plans[0]
 
         try:
@@ -152,12 +161,14 @@ class Follower:
 
     # One look -----------------------------------------------------------------
 
-    def _advance(self):
-        """Collect, follow decisions and hand out work, under the study lock.
+    def _advance(self, size):
+        """Collect, follow decisions and hand out work, with the claim.
 
         Returns a plan if it needs a new allocation.
         """
         study, self.idle = self.study, False
+        if study.batches.defer:
+            self._deliver()
         self.wanted = self._operations(study._upstream(study._goals_and_steps(self.aim)))
         for pool in self._watch(self.wanted):
             try:
@@ -177,7 +188,7 @@ class Follower:
             return None
         held = {op: pool for pool, record in study.batches.state.active().items() for op in record.reserved}
         study._restore_inputs(self.aim)
-        plan, commands, waits, self.fails = self._plan(held)
+        plan, commands, waits, self.fails = self._plan(held, size)
         others = {held[op] for op in waits.values()}  # pools that do work equal to ours, whoever asked for it
         self.watched |= dict.fromkeys(others)
         cut = self.cut.among(commands.tasks)[0]
@@ -213,7 +224,7 @@ class Follower:
             raise Error(error)
         return {**plan, "commands": commands}
 
-    def _plan(self, held):
+    def _plan(self, held, size):
         """What can start now. What cannot be prepared or fits no job of ours counts as failed."""
         study, self.unfit = self.study, {}
         known = study._known_failures()
@@ -236,7 +247,7 @@ class Follower:
         self.waiting_for = study.batches.waiting_for(held.keys() & self.wanted) if held else set()
         work = study._new_work(
             self.aim, known, told=told, spoilt=spoilt, pending=held, supplies_needed=self.waiting_for,
-            fits=lambda task: submission.requests(self.adapter, study.home / "batches" / "<POOL>", [task], **self.sizes))
+            fits=lambda task: size([task]))
         for name, twin in work.waits.items():
             self._say(f"{name} waits for {twin}, which does the same work")
         given_up = {name for name, *_ in self._given_up()}

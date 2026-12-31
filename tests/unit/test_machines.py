@@ -1904,15 +1904,13 @@ os._exit(1)
         s.batches.defer = True
         failed = s.run()
         self.assertIn("wrong", failed["failed"])
+        with on("other"):
+            stranded(self.open(), "never", fresh=True)
         downgrade(s, 11)
         old = self.open()
         self.assertEqual(old.batches.unreported(), s.batches.unreported())
         self.assertTrue(old.batches.unreported())
         self.assertEqual(old.show("never")["state"], "failed")
-        with on("other"):
-            stranded(self.open(), "never", fresh=True)
-        downgrade(s, 11)
-        old = self.open()
         self.assertTrue(old.status()["running"])
         with self.assertRaisesRegex(Error, "version that submitted"):
             old.value("y", 1)

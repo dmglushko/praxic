@@ -23,7 +23,7 @@ from .. import machine
 from ..graph.records import NeedsClaim, claimed, takeover
 from ..store import Error, Unclear, block, hash_file
 from . import engine, failures, machines, slurm, submission, supplies
-from .pools import Pool, poll, submitting
+from .pools import Observations, Pool, poll, submitting
 from .state import State
 
 LOCK_TIMEOUT = 2
@@ -83,6 +83,7 @@ class Batches:
     def __init__(self, home, records):
         self.home = Path(home)
         self.state = State(records)
+        records.before_upgrade = self._check_old
         self.history = self.home / "history"
         # A caller that prints reports sets this, and calls ``acknowledge``
         # once they are out. Otherwise returning a report is delivery enough.
@@ -91,7 +92,7 @@ class Batches:
         self.passed_on = False  # whether open waits know of the last change, while locked
         self._delivered = []
         self._moved = []  # pools in the archive, which the records learn with the end of our claim
-        self._asked = {}  # queue replies from a look, for the call with a claim that follows at once
+        self._asked = Observations()
         self._issues = {}  # {pool that cannot be read or judged from here: why}, while locked
         self._elsewhere = set()  # those of them that are local runs on another machine
         self._known = {}
@@ -118,11 +119,11 @@ class Batches:
     def check_format(self):
         """The first change to a study in one file makes it current."""
         self.state.records.refresh()
-        if self.state.records.in_changes:
-            return
-        unread = [p.name for p in (self.home / "unreported").glob("*")
-                  if (self.history / p.name / "report.json").is_file()]
-        if old := [*self._old(), *self.state.owners(), *self.state.unread(), *unread]:
+        if not self.state.records.in_changes:
+            self._check_old()
+
+    def _check_old(self):
+        if old := [*self._old(), *self.state.owners(), *self.unreported()]:
             raise Error(f"An older version of Praxic still has work here: {', '.join(old)}. "
                         "Collect it with the version that submitted it before changing the study")
 
@@ -190,6 +191,7 @@ class Batches:
             self._prepare(None, False)
             self.locked = True
             yield
+            self._asked.clear()  # A successful look has no second half under the claim.
         finally:
             records.only_look = self.locked = False
 
@@ -210,6 +212,8 @@ class Batches:
         self.passed_on = False
         self._issues.clear()
         self._elsewhere.clear()
+        if not self.state.records.only_look:
+            self._asked.save(self.state)
         self._restore_copies()
         for name, owner in self.state.owners().items():
             # A collector can die between moving the folder and saying so.
@@ -446,6 +450,10 @@ class Batches:
             raise
         self._new = None
 
+    def abandon_attempt(self):
+        """A plan lost the race before registration. A retry may find nothing to submit."""
+        self._give_up()
+
     def _give_up(self, exc=None):
         """Delete a new pool that is certainly not listed. If it is or may be, say that its launcher ended."""
         new, self._new = self._new, None
@@ -479,9 +487,10 @@ class Batches:
         nobody deletes copies while a pool is listed. ``check`` raises if that happened before.
         """
         def work():
-            check()
             if batch.name in self.state.owners():
-                self.state.drop_pool(batch.name)  # Someone found the folder and listed it from its files.
+                # Someone listed this very folder. Do not mistake its operations for a different supplier.
+                self.state.drop_pool(batch.name)
+            check()
             if self.state.holders(set(operations)):
                 self.refuse_overlap(set(operations))
             self.state.add_pool(batch.name, **pool)
@@ -602,7 +611,7 @@ class Batches:
             raise Error(f"An earlier version of Praxic started {name}, and its workers would not see additions of "
                         "this one. Use praxic submit for new work")
         view = Pool(pool, parts[pool], parts.departed, record)
-        poll([view], self.state)
+        poll([view], self.state, asked=self._asked)
         view.require_known()
         if view.conflicts:
             raise Error(" ".join(view.conflicts.values()) + " Close the pool and collect it before submitting again")
@@ -877,6 +886,8 @@ class Batches:
         """
         kinds, jobs, records = {}, {}, self.state.active()
         for pool in sorted({at["pool"] for at in commands.awaits.values()}):
+            if pool not in records:
+                raise Outdated
             record, root = records[pool], self.path(pool)
             if record.machine != machine or not record.jobs or foreign(pool, record):
                 continue
@@ -1148,10 +1159,18 @@ class Batches:
             raise Error(". ".join([*notices, "No new work started"]))
 
     def _unread_warning(self, selected):
-        pending = [name for name in self.unreported() if name not in selected]
+        pending = [name for name in self.unreported() if name not in selected and not self._reported(name)]
         if pending:
             return f"Unread failures in other batches: {', '.join(pending)}. Run praxic collect"
         return None
+
+    def _reported(self, name):
+        """A follower may already have these failures for delivery at the end of the command."""
+        pending = self.state.problems(name) - (self.state.delivered(name) or set())
+        for pool, keys in self._delivered:
+            if pool == name:
+                pending -= keys
+        return not pending
 
     def finish_local(self, batch, bring_in):
         """Import what a local worker did. Keep its logs with the report."""
@@ -1164,7 +1183,7 @@ class Batches:
         retired.parent.mkdir(exist_ok=True)
         self.still_ours()
         batch.rename(retired)
-        # The study lock also covers earlier, interrupted removals.
+        # The claim also covers earlier, interrupted removals.
         for folder in retired.parent.iterdir():
             self.still_ours()
             shutil.rmtree(folder)
@@ -1530,7 +1549,11 @@ class Batches:
         return {name: self._saved(name) for name in self.unreported()}
 
     def unreported(self):
-        return self.state.unread()
+        unread = self.state.unread()
+        if not self.state.records.in_changes:
+            unread.extend(p.name for p in (self.home / "unreported").glob("*")
+                          if (self.history / p.name / "report.json").is_file() and p.name not in unread)
+        return unread
 
     def _outstanding(self, name, report):
         seen = self.state.delivered(name)

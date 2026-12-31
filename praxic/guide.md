@@ -638,11 +638,13 @@ script to recover a job.
 writing the note fails, Praxic still tries to stop identified jobs through
 the machine. If workers have already stopped, you get a warning to collect.
 If the machine cannot be reached, check and stop its jobs directly. If
-any adapter reports a different name for a ticket, Praxic leaves that job
-alone until a successful check confirms the original name. A verified
-worker exit can still finish the slot. On Slurm, check both names and
-the owner before using `scancel`. A live job under that number blocks
-`--confirm-ended` even if you changed its name.
+an adapter reports a different name for a ticket, Praxic reports both names,
+keeps the work reserved and ignores that job's state until a successful
+queue check shows only the expected name. A worker can still report its own
+exit. Praxic never cancels a disputed ticket. On Slurm a number may have been
+reused, a job renamed or accounting left behind during a queue outage.
+Check the owner with `sacct -D -j NUMBER` before using `scancel` or
+`--confirm-ended`. A live job under that number blocks confirmation.
 When a machine fails, `collect` without a name collects the other readable
 pools before reporting the error. For GPU comparisons, both preview and
 submission warn on reuse across machine names.
@@ -900,14 +902,7 @@ before submitting.
   `study.template_spec("name")["resources"]` in Python).
 - A definite refusal, such as an invalid QoS, ends that request. `collect POOL`
   keeps `submission_error`. Earlier accepted jobs can still be active.
-- Slurm uses job numbers again. If the queue or accounting gives your job's number
-  another name, `collect` and `cancel` report both names. Praxic then neither cancels that
-  job nor takes its state for yours, and keeps the work reserved unless the worker
-  itself reported its end. The same happens if you rename a job. Praxic remembers this
-  until the queue answers successfully and Slurm lists the number with only
-  your job's name. While the queue is down, accounting may show an older job.
-  A cancelled worker still stops by itself. Check who owns the job (`sacct -D -j NUMBER` also
-  lists earlier jobs with that number) before you use `scancel` or `--confirm-ended`.
+- Slurm can reuse job numbers. See [how Praxic checks names](#try-another-machine-prototype).
 - After an interruption or ambiguous reply, look up the `unconfirmed` name
   in `squeue` and `sacct`, then retry `collect`. If no job can still run,
   `praxic collect POOL --confirm-ended` overrides missing or stale accounting.
@@ -954,19 +949,20 @@ over a shared filesystem with hard links, such as NFS or Lustre.
   as a whole. Only `with study.edit():` blocks need your help: catch
   `praxic.Conflict` and run the block again.
 - `run`, `submit` and `add` check the source files again before reserving work. If the plan
-  keeps changing, they stop after ten attempts. Wait for the edits to finish or ask for fewer
-  results at once.
+  keeps changing, they stop after ten attempts. Unrelated edits do not restart
+  preparation. `follow` explains when the plan changes, pauses until the next
+  check and gives up after ten minutes without progress.
 - If Praxic cannot see a change it read before, it waits up to five seconds. Check that the
   named file is visible and try again. A different id means you should reopen the study
   and check your last changes.
-- `judge` and `confirm` are refused if someone changed the claim or its evidence during the call. Look at it
-  again, and call again if you still agree.
-- One process at a time changes pools and stored copies (`run`, `submit`, `add`,
-  `collect`, `cancel`, `follow`, `import`, `drop` and `clean`). Others get `Busy` with its host and PID
-  after a short wait. Try again. Commands of a `run` do not hold this up, and
-  neither does a `run` or `collect` that finds nothing new.
-- If that process or its machine is gone, `Busy` stays. Verify that it stopped, for
-  example with `ssh HOST ps -p PID` or because the machine is down. Then use the
+- One process at a time holds a claim to update existing pools or remove
+  stored copies. Another process that needs the claim waits briefly. If you get
+  `Busy`, try again. Starting a new pool waits for earlier claims to end,
+  then can reserve work without taking a claim. Running commands, waiting
+  for a submission reply and checking for news usually leave the claim free.
+- If `Busy` names a claim on another machine, Praxic cannot tell whether the
+  holder is still alive. Verify that it stopped, for example with
+  `ssh HOST ps -p PID` or because the machine is down. Then use the
   command from the message, `praxic take-over CLAIM`. If the process still runs, its
   next change is refused. Do not rely on that: it may be just moving a pool to the archive.
   A process that died on your own machine needs no confirmation.

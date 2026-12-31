@@ -84,12 +84,21 @@ def _worker(batch, size, python, slot):
     return [*worker, "--slot", str(slot)]
 
 
-def requests(adapter, batch, tasks, *, profiles, automatic, after=None):
-    """Size and validate every slot without reserving work or contacting the machine."""
+def requests(adapter, batch, tasks, *, profiles, automatic, after=None, prepared=None):
+    """Size and validate every slot without reserving work or contacting the machine.
+
+    For one pool and set of profiles, only the automatic sizes and dependency can change
+    between checking individual commands, preparing the whole batch and retrying a reservation.
+    """
     defaults = dict(cores=1, nodes=1, gpus=0, memory=0)
     if automatic:
         needs = [engine.per_node(t["resources"]) for t in tasks]
         defaults = {k: max(n[k] for n in needs) for k in defaults}
+    key = tuple(defaults.items()), after
+    if prepared is not None and key in prepared:
+        slots, capacities = prepared[key]
+        engine.check_fit(tasks, capacities)
+        return slots, capacities
     slots, capacities = [], []
     for kind, profile in enumerate(profiles, 1):
         options = dict(profile)
@@ -117,12 +126,14 @@ def requests(adapter, batch, tasks, *, profiles, automatic, after=None):
                         and all(isinstance(a, str) and "\0" not in a for a in command))
                 if not argv and not isinstance(command, dict):
                     raise Error("Expected a nonempty argument list or a JSON object")
-                key = "sbatch" if argv and command[0] == "sbatch" else "command"
+                field = "sbatch" if argv and command[0] == "sbatch" else "command"
                 capacities.append({**size, "memory": budget or 0, "kind": kind, "partition": options.get("partition")})
-                slots.append({"name": name, "allocation": size, key: command,
+                slots.append({"name": name, "allocation": size, field: command,
                               "worker": _worker(batch, size, python, slot)})
         except Exception as exc:
             raise Error(f"Cannot plan worker kind {kind}: {exc}") from None
+    if prepared is not None:
+        prepared[key] = slots, capacities
     engine.check_fit(tasks, capacities)
     return slots, capacities
 
@@ -216,10 +227,16 @@ def submit(adapter, ref, batch, slots, known, state):
         current = state.active().get(pool)
         if not current or current.submitter != owner.submitter:
             raise Error(f"Pool {pool} no longer expects this submitter. Check its jobs before continuing")
-
+        return current
 
     def tell(request=None):
-        announce(batch, known, request, cluster=where, before=still_ours)
+        # A collector on another machine may already know the fate of earlier
+        # slots. Never replace that evidence with a bare list of tickets.
+        while True:
+            outcomes = still_ours().outcomes
+            announce(batch, known, request, outcomes, where, before=still_ours)
+            if still_ours().outcomes == outcomes:
+                return
 
     for slot, job in enumerate(slots):
         capacity = job["allocation"]
@@ -305,6 +322,8 @@ def submit(adapter, ref, batch, slots, known, state):
             queue = machines.poll(ref, selected)
             records = state.active()
             saved = state.remember_disputes(batch, records[pool], selected, queue)
+            if saved != records[pool].outcomes:
+                announce(batch, known, outcomes=saved, cluster=where, before=state.records.check_fence)
             others = other_tickets(records, ref, pool)
             safe = {ticket: name for name, ticket in selected.items()
                     if ticket not in others and ticket not in saved.get("disputes", {}) and not queue.conflicts(name, ticket)

@@ -98,7 +98,7 @@ class Log:
     """One ordered list of write-once files, ``supplies/1``, ``2`` and so on.
 
     An entry says for some waits either where to look from now on, which only a client
-    under the study lock decides, or what they got. The first final word on a wait counts. Whoever adds
+    with the claim decides, or what they got. The first final word on a wait counts. Whoever adds
     an entry has read all earlier ones, or else its number is taken. So a decision about
     one supplier can never be applied to its successor.
     """

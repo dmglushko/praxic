@@ -610,8 +610,9 @@ engine.main()
         self.assertEqual(s.show("o0")["run"]["partition"], "same")
         self.assertNotIn("warnings", s.submit("o0", **options))
         self.assertIn("gpu", str(s.submit("o0", partition="same")["warnings"]))
-        with self.assertRaisesRegex(Error, "unexpected keyword"):
+        with self.assertRaisesRegex(Error, "unexpected keyword") as refusal:
             s.submit("o0", machine="delayed", partition="invalid")
+        self.assertNotIn("inspect.py", str(refusal.exception))
 
     def test_structured_preview_opaque_ticket_and_dataclass(self):
         source = '''from __future__ import annotations

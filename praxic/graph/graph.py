@@ -882,12 +882,16 @@ class Graph:
                     op = records.ops[key]
                     todo += [d for d in op["outputs"].values() if records.data[d]["kind"] != "claim"]
                     if "chosen" in op:  # its values came from the decision too
-                        todo += [op["inputs"][port] for port in op.get("inline", ())]
+                        inline = [op["inputs"][port] for port in op.get("inline", ())]
+                        todo += inline
+                        if key in asked or set(op["outputs"].values()) <= asked:
+                            asked.update(n for n in inline if not any(
+                                records.tags[t]["hidden"] for t in records.tags_of(n)))
             reasons = [r for r in records.rules.values() if r["claim"] in doomed and r["owner"] not in doomed]
             if reasons and not cascade:
                 raise Error(f"{reasons[0]['claim']!r} is a reason in the map of {reasons[0]['owner'].removeprefix(TEMPLATE)!r}")
             if (others := sorted(doomed.keys() - chosen)) and not cascade:
-                raise Error(f"This also removes {', '.join(others)}")
+                raise Error(f"This also removes {', '.join(others)}. Repeat with --cascade to remove them too")
             unseen = [f"{n} ({', '.join(tags)})" for n in others if n not in asked and (tags := self._hiding(n))]
             if unseen and not include_hidden:
                 raise Error(f"This also removes data that a tag hides: {', '.join(unseen)}. "

@@ -2,6 +2,12 @@
 
 ## Integration checks, 31 December 2026
 
+Reviewers found that edits could starve a submission and that a queue outage
+could erase a conflicting job name. The implementation agent reproduced both
+between planning and reservation and between a preliminary poll and collection.
+Tests now cover those intervals, older clients submitting during an upgrade,
+and a follower reporting failures from several pools.
+
 A real login node timed out checking an adapter's options. The implementation
 agent tried a check that takes more than two seconds. Planning now allows
 30 seconds and a timeout tells the caller whether a job could have started.

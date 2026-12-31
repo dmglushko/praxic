@@ -42,7 +42,10 @@ class Machine(ABC):
 
     def check_options(self, options):
         """Check the supplied keywords even when there is no work left to size."""
-        inspect.signature(self.command).bind(None, None, None, **options)
+        try:
+            inspect.signature(self.command).bind(None, None, None, **options)
+        except TypeError as exc:
+            raise Error(str(exc)) from None
         if "extra" in options:
             self.check_extra(options["extra"])
 

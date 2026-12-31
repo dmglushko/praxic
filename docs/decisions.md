@@ -1136,6 +1136,15 @@ before reserving work. If the results requested, the runs to reuse or the comman
 start again. After ten attempts ask the caller to retry. Waiting indefinitely made a submission
 fail inside Python when the study kept changing.
 
+On 31 December 2026 we found that an unrelated edit could restart every submission.
+Compare the work again at reservation, including waits, repeated work, decisions
+and the tickets a job needs. Keep the prepared requests when the work is the same.
+A follower uses its usual pause and ten-minute limit if the plan keeps changing.
+Carry conflicting job names from the first look into the claim even when a new
+poll fails. Keep them in the receipt that workers read as submission finishes.
+Check for old work again with older writers excluded before publishing the first
+change. Revisit these checks if a machine can reserve a job without a ticket.
+
 It costs one small file per change, which takes 4 KB on most disks. A `run` of a single command
 makes 4 changes: reserve the operation, take the claim, import the result, and archive the pool
 together with giving the claim back. Looking for news, and calls that are refused, make none. After 5000 changes on a
