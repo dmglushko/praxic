@@ -85,20 +85,29 @@ Someone has to plan again after each decision, and workers cannot:
 Both share two questions, so that they cannot disagree:
 
 - **Did it succeed?** `Study._conclude` looks at everything above the targets. A rule
-  that failed far above one, a claim that needs review or something withdrawn makes both unsuccessful, and a
-  restarted follower gives the same answer as the first.
+  that failed far above one, a claim that needs review, something withdrawn or deleted contents that could not
+  be restored make both unsuccessful, and a restarted follower gives the same answer as the first. Without
+  targets only what could have run counts.
 - **Is this work new?** `Study._new_work` plans again until no command is left that is already under way
   or just failed under another name. `twins.py` is the only place that compares
   commands without a result, also those of one batch. It reads what a pool works on from its manifests,
-  so the order of declarations and later changes to the graph do not matter.
+  so the order of declarations and later changes to the graph do not matter. Equal steps can allow
+  different memory and time. Their common command gets the larger of each, and a failure only
+  counts for steps that ask for the same.
+
+Making deleted contents again is work like any other. If that is not possible now, because the
+command failed or fits no job, `_plan` holds up what would read them (`gone`), while everything that
+only needs the digest stays as it is.
 
 A follower has to tell its pools from those of the user, also after a restart. So
 `pool.follower` in `study.db` holds its targets. It adds to these pools
 only and closes them however it ends. Work in any other pool is only waited for, also
-work that is equal to its own under another name.
+work that is equal to its own under another name. It remembers each pool from the submission until
+it has read the final report, from the archive if somebody else collected the pool first.
 
 A failed submission is one of two things. If Slurm refused the job (`slurm.Refused`),
-the follower ends, unless the reason is a limit that may pass. Otherwise Slurm may have accepted the
+the follower ends, unless the reason is a limit that may pass. If the jobs accepted before such a limit
+cannot run the steps, it ends too. Otherwise Slurm may have accepted the
 job. The follower asks for the queue before it submits, so an outage is mostly noticed
 while nothing is reserved. If `sbatch` still fails, the pool keeps its operations, and
 each look asks Slurm for the job by its name. If nothing but such pools is left for ten

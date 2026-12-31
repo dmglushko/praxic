@@ -216,15 +216,19 @@ Each name belongs to one decision, so without a prefix the second case is refuse
   rule says, declare it yourself with the same `use`.
 - **If you withdraw a decision** or something it rests on, its steps do not run until you
   restore it.
-- **`run` exits `0`** only if nothing failed and everything you named is up to date. A claim that
-  needs review or a withdrawn input gives `1`, as with `follow`. Without names it
-  looks at everything except steps that are no longer chosen.
+- **`run` exits `0`** only if nothing failed and everything you named is up to date. A named claim
+  that needs review or a withdrawn input gives `1`, as with `follow`. **Without names** both
+  exit `0` once everything that they can run is done, so `praxic run && praxic prove FOLDER` works.
+  They still list claims that need review and what is withdrawn. Ask `praxic check` if the whole
+  study is up to date.
 - **`plan`** lists steps under "Waits for a decision" while a new decision could
   still drop them. They do not run before that.
 - **If a rule fails**, its log is in the report like for any command, and other branches
   go on. If it writes something that Praxic cannot declare, no step of it is
   declared, and the decision is `not followed` until you fix the rule. The run exits `1`,
   also if you only named a later result.
+- **If a step cannot be prepared**, for example because its program is not installed, a local
+  `run` stops with exit `2` before it starts any other step of that round.
 - **A rule cannot change what it rests on**, such as its own step or the result it read.
   It also cannot take an output with a result away from a step. Give the changed step a new
   name for that.
@@ -247,7 +251,7 @@ steps (`--idle-seconds`), and you pay for that.
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
-| `0` | Everything you named is up to date | |
+| `0` | Everything you named is up to date. Without names, everything that can run is done | |
 | `1` | It ended without that. Something failed, was dropped or withdrawn, needs your review or may still be running | Read the report |
 | `2` | It was refused, crashed or gave up, for example because Slurm did not answer or the disk was full for ten minutes | Fix it if needed and start it again |
 
@@ -262,7 +266,9 @@ systemd-run --user --unit=refine --working-directory="$PWD" --setenv=PATH \
 journalctl --user -u refine
 ```
 
-It starts again after a crash or exit `2`, but not if it is refused five times in a row.
+It starts again after a crash or exit `2`, but not if it is refused five times in a row. Every
+`praxic` command exits `2` after a crash, so `1` is always an answer. **To end the study for good**,
+first stop the service (`systemctl --user stop refine`), then run `praxic cancel POOL`.
 **It ends when you log out** unless `loginctl show-user "$USER" -p Linger` says `yes`. Turn
 that on with `loginctl enable-linger`. If your site does not allow it, ask the administrators.
 
@@ -280,7 +286,8 @@ that on with `loginctl enable-linger`. If your site does not allow it, ask the a
   minutes, it exits `1` and names the pool. Look with `squeue`, and if there is no such job,
   run `praxic collect POOL --confirm-ended` and start again.
 - **If Slurm refuses the job options**, also of only one of several jobs, it stops at once with
-  exit `2`. If you only reached a limit on your jobs, it tries again for ten minutes first.
+  exit `2`. If you only reached a limit on your jobs, it closes its own idle jobs and tries again,
+  as long as a job that it needs still works and for ten minutes after that.
 - **After `praxic cancel POOL`** the follower stops too. If you start it again, it continues.
 
 For a local run, let the service execute

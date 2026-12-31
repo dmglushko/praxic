@@ -111,8 +111,17 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   counts them as not current until you remove them. Name your targets, or
   follow the suggestion in `status`.
 - **A step belongs to one decision.** Two decisions that want the same work
-  each need their own names for it. The work still runs once, except if a
-  pool of `submit` or `add` and another one start it at the same time.
+  each need their own names for it. The work still runs once, with two exceptions: a
+  pool of `submit` or `add` and another one start it at the same time, or one of its
+  inputs is only made in the same batch, so nobody can tell yet that it is equal.
+- **Name a decision or a step, not a value written in a step** (`solve-20.panels`). If the rule
+  stops writing that value during the call, `run` ends with exit `2`, and `follow` after ten minutes.
+  The results are kept. Run it again with another name.
+- **`follow` gives new steps to an open job only if all of them fit.** Otherwise all go to a
+  new job, so a small step can wait in the queue with a large one.
+- **A command must not change its own source files.** If one secretly changes a file that is declared as
+  an input, its result is out of date at once and `follow` runs it again without end. Write
+  to declared outputs only.
 - **A restarted `follow` counts lost allocations from zero.** Work that never fits its walltime
   gets three allocations per start. The suggested service does not start
   again after `follow` gave up on such work, only after a crash. Give a walltime that fits.

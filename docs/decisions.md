@@ -696,8 +696,10 @@ both, and a change to either puts the steps in doubt without anything new. We ch
   the step, every change to the rule would run all steps again, even with the same choice.
 - **Steps that are no longer chosen keep their results** and get a state of their own.
   Deleting them could lose expensive work because of a typo in a tolerance.
-- **Nothing runs while its decision is open**, so no computing time goes to
-  steps that may be dropped.
+- **Nothing runs while its decision still has to be computed**, or after someone withdrew it, so no
+  computing time goes to steps that may be dropped. If the decision rests on a claim that needs review, a new
+  choice is not followed until the review. Steps that it chose before still run, because it
+  says the same as before and nobody called it wrong. Their results are `waiting` until the review.
 - **A step that somebody declared by hand stays theirs.** A decision may name it, but not change it.
 - **A limit of 100 steps** per declared decision stops a rule that never ends. It is not part of the
   recipe, so raising it repeats nothing.
@@ -709,10 +711,13 @@ both, and a change to either puts the steps in doubt without anything new. We ch
 - **One verdict for `run` and `follow`**, taken from the study and not from what the process
   saw. A result that rests on a dropped step is not a success, but dropped steps
   that nobody uses are left out of a `run` without names, as they are leftovers.
-  This changes `run` for claims too: it now exits 1 if something you asked for needs
-  review or was withdrawn, where before only failed commands counted.
+  This changes `run` for claims too: it now exits 1 if something you named needs
+  review or was withdrawn, where before only failed commands counted. Without names it still
+  answers whether everything that can run is done, because it cannot review or prove, and
+  `praxic run && praxic prove` has to work. `check` is the strict question about the whole study.
 - **Equal work is recognized in one place** for a batch, for pools and for failures. The comparison
-  uses what the pools were given, not the present graph.
+  uses what the pools were given, not the present graph. If equal steps allow different time
+  or memory, the larger limit holds for their common command, or the smaller one would decide for both.
 - **A crash exits with 2**, for every command. Python's usual 1 already means "no" here, and
   a service has to tell the two apart.
 - **`follow` marks its pools.** It must close what it opened, and must not close or
