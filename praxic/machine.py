@@ -4,6 +4,8 @@ Two machines can have the same host name, and so can two containers. So a proces
 is described by the boot of its kernel and by its process namespace too. Only
 processes under one kernel can take turns without the filesystem, and only within one
 process namespace does a missing process mean that it ended.
+
+What we do not know proves nothing. Then a person has to say that a process ended.
 """
 
 import os
@@ -21,15 +23,14 @@ def _boot():
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_bytes().decode().strip()
     except OSError:
-        # Without it nobody can be recognized, not even another process here. That is safe.
-        return "unknown-" + secrets.token_hex(16)
+        return "unknown-" + secrets.token_hex(16)  # Then nobody can recognize us, not even another process here.
 
 
 def _space():
     try:
         return os.readlink("/proc/self/ns/pid")
     except OSError:
-        return "unknown"
+        return "unknown-" + secrets.token_hex(16)
 
 
 BOOT, SPACE = _boot(), _space()
@@ -70,15 +71,20 @@ def identity(place, pid=None):
 
 def restarted(info, place):
     """Whether this process ended with an earlier start of the machine that owns the disk of ``place``."""
-    return bool(info.get("boot") not in (None, BOOT) and info.get("local_disk") and local_disk(str(place)))
+    boot = info.get("boot")
+    return bool(boot and boot != BOOT and not any(b.startswith("unknown") for b in (boot, BOOT))
+                and info.get("local_disk") and local_disk(str(place)))
 
 
 def here(info, place):
     """Whether we can tell if this process still runs."""
     if info.get("host") != platform.node():
         return False
-    if info.get("boot") in (None, BOOT):
-        return info.get("space") in (None, SPACE)
+    if info.get("boot") is None:
+        # Older versions of Praxic only wrote the host name. On a local disk that is enough.
+        return local_disk(str(place))
+    if info["boot"] == BOOT:
+        return info.get("space") == SPACE
     return restarted(info, place)
 
 
@@ -89,7 +95,14 @@ def running(info):
     try:
         state, started = process(info["pid"])
     except (FileNotFoundError, ProcessLookupError):
-        return False
+        # Some systems hide the processes of other users in /proc.
+        try:
+            os.kill(info["pid"], 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return None
     except PermissionError:
         return None
     return state not in (b"Z", b"X") and started == info["start_ticks"]

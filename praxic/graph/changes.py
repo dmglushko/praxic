@@ -1,8 +1,8 @@
 """The files that hold the records of a study, safe for writers on several machines.
 
 ``.praxic/changes`` has one file per change. ``0`` is the database that the study
-started with, and 1, 2, 3 and so on are the changes since. A file is complete before
-it gets its name, never changes afterwards, and is never deleted or replaced.
+started with, and 1, 2, 3 and so on are the changes since, a thousand per folder. A file is
+complete before it gets its name, never changes afterwards, and is never deleted or replaced.
 
 A change gets the next number with a hard link, which fails if the name exists. That
 is all we need from the filesystem: **of several machines that link the same name,
@@ -10,7 +10,10 @@ one succeeds.** As no number ever becomes free again, this also decides about a
 machine that slept for a day in the middle of a change. File locks and clocks
 decide nothing.
 
-``.praxic/copies`` only saves time. A full copy such as ``64-ID.db`` spares readers the
+Each change starts with its own checksum, which is also its id, and names the id of the
+change before. So a damaged, missing or foreign file is noticed.
+
+``.praxic/copies`` only saves time. A full copy such as ``64-ID-SHA256.db`` spares readers the
 changes up to 64. Without any, they start from ``0``.
 
 We keep every change, because there is no safe way to thin them out. Deleting one
@@ -20,6 +23,7 @@ where the client moves a file that someone has open out of the way first.
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -28,14 +32,16 @@ import sqlite3
 import struct
 import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from .. import machine
-from ..store import Error
+from ..store import Error, Unclear
 
 LOCK_TIMEOUT = 30  # seconds to wait for other processes on this machine
 COURTESY = 10  # seconds to let another machine finish a change that is hard to repeat
+SPAN = 1000  # changes in one folder
+PATIENCE = 5  # seconds to wait for a file that must be there but does not show up yet
 SINCE = 12  # the first format with these files. Earlier ones kept everything in study.db
 _NO_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS, errno.EMLINK}
 _REFUSED = {errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EROFS, errno.ENAMETOOLONG}
@@ -49,15 +55,23 @@ class Changes:
         self.copies = home / "copies"
         self.old = home / "study.db"  # where earlier formats kept everything
         self._seen = None  # what a file looked like when we last checked its id
+        self._bad = set()  # names of damaged full copies
 
     # Read -------------------------------------------------------------------
 
     def path(self, number):
-        return self.directory / str(number)
+        """Its folder has the number of the first change in it."""
+        return self.directory / str(number - number % SPAN) / str(number)
+
+    def look_again(self, number):
+        """Ask the server whether this change is there by now."""
+        machine.look_again(self.directory)
+        machine.look_again(self.path(number).parent)
 
     def base(self):
-        """What the study started with, or None."""
-        return _bytes(self.path(0))
+        """(what the study started with, its id), or None."""
+        data = _bytes(self.path(0))
+        return None if data is None else (data, _id(data))
 
     def read(self, number):
         """This change, or None if nobody can see it yet."""
@@ -67,13 +81,10 @@ class Changes:
             raise Error(f"Cannot read change {number} of this study: {exc}") from None
         if data is None:
             return None
-        try:
-            change = json.loads(data)
-        except ValueError:
-            change = None
-        if not isinstance(change, dict) or not change.keys() >= {"id", "after", "format", "graph", "rows", "sql"}:
-            raise Error(f"Change {number} in {self.directory} is damaged. Restore this file from a backup")
-        return change
+        key, _, body = data.partition(b"\n")
+        if key.decode(errors="replace") != _id(body):
+            raise Error(f"Change {number} is damaged. Restore {self.path(number)} from a backup")
+        return {**json.loads(body), "id": _id(body)}
 
     def still(self, number, key):
         """Whether this is still the study in which that change got this number."""
@@ -82,21 +93,65 @@ class Changes:
         except (OSError, TypeError):
             return False
         if now != self._seen:
-            found = _study_id(self.base()) if number == 0 else (self.read(number) or {}).get("id")
-            if found != key:
+            if self._who(self.path(number)) != key:
                 return False
             self._seen = now
         return True
 
-    def gaps(self):
-        """Numbers that are missing although there are later ones."""
-        there = {int(name) for name in os.listdir(self.directory) if name.isdigit()}
-        return sorted(set(range(max(there, default=0))) - there)
+    def _who(self, path):
+        """The id of the change with this name, or None if we cannot tell yet."""
+        try:
+            data = _bytes(path)
+        except OSError:
+            return None
+        if not data:
+            return None
+        return _id(data) if path == self.path(0) else data.partition(b"\n")[0].decode(errors="replace")
+
+    def folders(self):
+        """Those that exist, in the order of their numbers."""
+        machine.look_again(self.directory)
+        try:
+            names = [name for name in os.listdir(self.directory) if name.isdigit()]
+        except FileNotFoundError:
+            return []
+        return [self.directory / name for name in sorted(names, key=int)]
+
+    def missing(self, *, patience=0):
+        """Numbers that are not there although there are later ones, at most 1000 of them.
+
+        A listing can miss a file that was created while it was made, so we ask for each one again.
+        """
+        found, following = [], 0
+        for number in sorted(int(name) for folder in self.folders() for name in os.listdir(folder) if name.isdigit()):
+            found.extend(range(following, min(number, following + 1000 - len(found))))
+            following = number + 1
+        deadline = time.monotonic() + patience
+        while True:
+            for number in found:
+                self.look_again(number)
+            found = [number for number in found if not self.path(number).exists()]
+            if not found or time.monotonic() >= deadline:
+                return found
+            time.sleep(0.05)
+
+    def damaged(self, last):
+        """The first change up to ``last`` that cannot be read, or that does not follow the one before. Or None."""
+        before = self._who(self.path(0))
+        for number in range(1, last + 1):
+            try:
+                change = self.read(number)
+            except Error:
+                return number
+            if change and before and change["after"] != before:
+                return number
+            before = change and change["id"]
+        return None
 
     # Full copies --------------------------------------------------------------
 
     def newest_copies(self):
-        """[(number, id of that change, path)], the newest first."""
+        """[(number, id of that change, path)], the newest first, without those known to be damaged."""
         machine.look_again(self.copies)
         try:
             names = os.listdir(self.copies)
@@ -104,101 +159,113 @@ class Changes:
             return []
         found = []
         for name in names:
-            number, _, key = name.removesuffix(".db").partition("-")
-            if name.endswith(".db") and number.isdigit() and key:
+            number, _, rest = name.removesuffix(".db").partition("-")
+            key, _, checksum = rest.partition("-")
+            if name.endswith(".db") and number.isdigit() and checksum and name not in self._bad:
                 found.append((int(number), key, self.copies / name))
         return sorted(found, reverse=True)
+
+    def read_copy(self, number, key, path):
+        """Its bytes, or None if they are not those that were saved for this change."""
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        if path.name == _copy_name(number, key, data):
+            return data
+        self._bad.add(path.name)
+        return None
 
     def save_copy(self, number, key, data):
         """Keep the newest two, for whoever is just reading the last but one."""
         self.copies.mkdir(exist_ok=True)
         temp = _complete(self.copies, data)
         try:
-            os.replace(temp, self.copies / f"{number}-{key}.db")
+            os.replace(temp, self.copies / _copy_name(number, key, data))
         finally:
             temp.unlink(missing_ok=True)
-        for _, _, path in self.newest_copies()[2:]:
+        for path in [*(path for _, _, path in self.newest_copies()[2:]), *(self.copies / name for name in self._bad)]:
             path.unlink(missing_ok=True)
 
     # Write ------------------------------------------------------------------
 
     def add(self, number, change, *, flush=True):
-        """(whether this became change ``number``, why the disk could not confirm that or None)
+        """(its id if this became change ``number`` or else None, why the disk could not confirm that or None)
 
-        If not, someone else was faster. An ``Error`` means that nothing was saved,
-        unless it says that this is unclear.
+        If not, someone else was faster. An ``Error`` means that nothing was saved, but ``Unclear``
+        means that it may have been.
         """
         if self.path(number + 1).exists():
-            for _ in range(250):
-                if self.read(number):
-                    return False, None
-                machine.look_again(self.directory)
+            deadline = time.monotonic() + PATIENCE
+            while time.monotonic() < deadline:
+                if self.path(number).exists():
+                    return None, None
+                self.look_again(number)
                 time.sleep(0.02)
-            raise Error(f"Change {number + 1} of this study is there, but not change {number}. Either this is an "
-                        "incomplete copy, or this machine cannot see that file yet. Nothing was changed")
-        return self._add(number, json.dumps(change).encode(), change["id"], lambda: self.read(number), flush)
+            raise incomplete([number])
+        body = json.dumps({**change, "nonce": secrets.token_hex(8)}).encode()
+        key = _id(body)
+        return self._add(number, b"%s\n%s" % (key.encode(), body), key, flush)
 
-    def add_base(self, data, key):
-        """Start the study. If two machines do that at once, one of them wins."""
-        saved, problem = self._add(0, data, key, self._base_as_change, True)
-        if problem:
-            raise _unflushed(problem)
-        return saved
+    def add_base(self, data):
+        """Start the study. If two machines do that at once, one of them wins. Returns the same as ``add``."""
+        return self._add(0, data, _id(data), True)
 
-    def _base_as_change(self):
-        data = self.base()
-        return data and {"id": _study_id(data)}
-
-    def _add(self, number, data, key, look, flush):
+    def _add(self, number, data, key, flush):
         path = self.path(number)
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            temp = _complete(self.directory, data)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = _complete(path.parent, data)
         except OSError as exc:
             raise Error(f"Cannot save a change: {exc}. Nothing was changed") from None
         try:
-            if not self._link(temp, path, key, look):
-                return False, None
+            if not self._link(temp, path, key):
+                return None, None
         finally:
             with suppress(OSError):  # It has its name, so this cannot matter any more.
                 temp.unlink(missing_ok=True)
         try:
             if flush:
+                # The folder too, as whoever created it may have died before that was on disk.
                 _flush(path.parent)
+                _flush(self.directory)
         except OSError as exc:
-            return True, exc
-        return True, None
+            return key, exc
+        return key, None
 
-    def _link(self, temp, path, key, look):
+    def _link(self, temp, path, key):
         """Whether we got this name. Asking twice does no harm, as the second link then finds our file."""
+        doubt = None  # an error after which the server may have done it all the same
         for _ in range(3):
+            taken = False
             try:
                 os.link(temp, path, follow_symlinks=False)
-            except FileExistsError as exc:
-                problem = exc
             except OSError as exc:
-                problem = exc
+                problem, taken = exc, isinstance(exc, FileExistsError)
+                if not taken and exc.errno not in _NO_LINKS | _REFUSED:
+                    doubt = exc
             else:
-                winner = None
-                with suppress(Error, OSError):  # We have it. This only checks the filesystem.
-                    winner = look()
-                if winner and winner["id"] != key:
+                if (self._who(path) or key) != key:  # We have it. This only checks the filesystem.
                     raise Error(f"Two machines got the same change number {path.name}, so this filesystem does not "
                                 "keep hard links exclusive. Make all changes from one machine from now on")
                 return True
-            # Even after an error the server may have done it, and only the reply got lost.
-            for _ in range(250 if isinstance(problem, FileExistsError) else 1):
+            deadline = time.monotonic() + PATIENCE * taken
+            while True:
                 machine.look_again(path.parent)
-                if winner := look():
-                    return winner["id"] == key
+                if winner := self._who(path):
+                    return winner == key
+                if time.monotonic() >= deadline:
+                    break
                 time.sleep(0.02)
+            if taken:  # by us, if a reply got lost and the client asked again
+                doubt = problem
+        if doubt:
+            raise Unclear(f"Cannot tell whether this change was saved: {doubt}. Look at the study before you "
+                          "try again") from doubt
         if problem.errno in _NO_LINKS:
             raise Error(f"This filesystem refuses hard links ({problem}), so Praxic cannot tell which of two "
                         "writers was first. Nothing was changed. Move the study to another filesystem")
-        if problem.errno in _REFUSED:
-            raise Error(f"Cannot save a change: {problem}. Nothing was changed")
-        raise Error(f"Cannot tell whether this change was saved: {problem}. "
-                    "Look at the study before you try again")
+        raise Error(f"Cannot save a change: {problem}. Nothing was changed")
 
     # Wait for each other ------------------------------------------------------
 
@@ -266,10 +333,9 @@ class Changes:
         """The format in ``study.db``, read without SQLite. None if there is no such file."""
         try:
             with self.old.open("rb") as source:
-                header = source.read(64)
+                return _version(source.read(64))
         except FileNotFoundError:
             return None
-        return struct.unpack(">I", header[60:64])[0] if len(header) == 64 else 0
 
     def old_stamp(self):
         return tuple(_stamp(path) for path in (self.old, _journal(self.old)))
@@ -288,11 +354,15 @@ class Changes:
             time.sleep(0.02)
         else:
             raise Error("An older version of Praxic is changing this study. Try again")
+        self._recover(target, *files)
+        return stamp
+
+    def _recover(self, target, data, journal):
         with tempfile.TemporaryDirectory(prefix="praxic-") as folder:
             copy = Path(folder) / "study.db"
-            for path, data in zip((copy, _journal(copy)), files):
-                if data is not None:
-                    path.write_bytes(data)
+            for path, content in ((copy, data), (_journal(copy), journal)):
+                if content is not None:
+                    path.write_bytes(content)
             source = sqlite3.connect(copy)
             try:
                 source.backup(target)
@@ -301,7 +371,6 @@ class Changes:
                             "version of Praxic. Stop that, or restore the file from a backup") from None
             finally:
                 source.close()
-        return stamp
 
     @contextmanager
     def without_older_versions(self):
@@ -324,11 +393,41 @@ class Changes:
                     time.sleep(0.02)
             yield file
 
-    def keep_old(self, version, data):
-        """Leave the study as it was under another name. A second machine would write the same."""
-        kept = self.old.with_name(f"study-format-{version}.db")
-        if not kept.exists():
-            os.replace(_complete(self.home, data), kept)
+    def keep_old(self, version, data, more=""):
+        """Leave the study as it was under another name, for people and older versions."""
+        kept = self.old.with_name(f"study-format-{version}{more}.db")
+        os.replace(_complete(self.home, data), kept)
+        return kept
+
+    def written_since(self, file):
+        """What an older version changed in ``study.db`` after ``changes/0`` was made from it, or None.
+
+        ``file`` is open and locked. Opening it again and closing that would end the lock.
+        """
+        def read():
+            file.seek(0)
+            data = file.read()
+            return None if _version(data) >= SINCE else data  # Another machine may just have called ``retire``.
+
+        if (data := read()) is None:
+            return None
+        with closing(sqlite3.connect(":memory:")) as old, closing(sqlite3.connect(":memory:")) as start:
+            start.deserialize(self.base()[0])
+            try:
+                self._recover(old, data, _bytes(_journal(self.old)))
+                queries = [f"SELECT {columns} FROM {table} ORDER BY rowid" for table, columns in old.execute(
+                    "SELECT m.name, group_concat(c.name) FROM sqlite_master m, pragma_table_info(m.name) c "
+                    "WHERE m.type = 'table' GROUP BY m.name")]
+                if all(old.execute(query).fetchall() == start.execute(query).fetchall() for query in queries):
+                    return None
+                changed = old.serialize()
+            except (Error, sqlite3.Error):
+                time.sleep(0.2)
+                if read() is None:
+                    return None
+                raise
+        time.sleep(0.2)
+        return read() and changed
 
     def retire(self, marker, file=None):
         """Leave a file that makes older versions stop, also those that have it open.
@@ -346,20 +445,24 @@ class Changes:
         os.fsync(file.fileno())
 
 
-def _study_id(data):
-    source = sqlite3.connect(":memory:")
-    try:
-        source.deserialize(data)
-        return source.execute("SELECT id FROM study").fetchone()[0]
-    except (sqlite3.Error, TypeError):
-        return None
-    finally:
-        source.close()
+def _id(data):
+    return hashlib.sha256(data).hexdigest()[:32]
 
 
-def _unflushed(problem):
-    return Error(f"This change was saved, but the disk did not confirm it ({problem}). A power failure could "
-                 "still undo it. Check the disk before you continue")
+def _version(database):
+    """The format of a study, from the first bytes of its SQLite file."""
+    return struct.unpack(">I", database[60:64])[0] if len(database) >= 64 else 0
+
+
+def _copy_name(number, key, data):
+    """The checksum covers the change too, so a copy cannot pass for the one of another change or study."""
+    return f"{number}-{key}-{hashlib.sha256(f'{number} {key} '.encode() + data).hexdigest()}.db"
+
+
+def incomplete(numbers, more=""):
+    listed = ", ".join(map(str, numbers[:5])) + (" and more" if len(numbers) > 5 else "")
+    return Error(f"This study lacks the files of these changes, although there are later ones: {listed}. Either this "
+                 f"is an incomplete copy, or this machine cannot see them yet. Nothing was changed{more}")
 
 
 def _complete(folder, data):

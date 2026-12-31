@@ -1,6 +1,7 @@
 """Start workers through Slurm. Everything else is the same as on one machine."""
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -12,6 +13,7 @@ from . import engine
 from .state import Record
 
 _cluster = None  # stays the same while this process runs
+_CLUSTERS = "SBATCH_CLUSTERS", "SLURM_CLUSTERS"
 _MARGIN = 60  # seconds to hand back unfinished commands before Slurm ends the job
 _DEFAULT_MIB_PER_CPU = 2048
 ENDED = {"BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
@@ -87,9 +89,14 @@ def _refused(stderr):
     )
 
 
+def _environment():
+    """Without the settings that send a request to another cluster."""
+    return {k: v for k, v in os.environ.items() if k not in _CLUSTERS}
+
+
 def _call(*argv, timeout=60):
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=_environment())
     except FileNotFoundError:
         raise _NotInstalled(f"{argv[0]} is not installed here") from None
     except subprocess.TimeoutExpired as exc:
@@ -113,7 +120,8 @@ def cluster():
     global _cluster
     if _cluster is None:
         try:
-            config = subprocess.run(["scontrol", "show", "config"], capture_output=True, text=True, timeout=10)
+            config = subprocess.run(["scontrol", "show", "config"], capture_output=True, text=True, timeout=10,
+                                    env=_environment())
         except (OSError, subprocess.TimeoutExpired):
             return None
         found = re.search(r"^\s*ClusterName\s*=\s*(\S+)", config.stdout, re.MULTILINE)
@@ -125,6 +133,9 @@ def check_extra(extra):
     """These options affect how Praxic identifies jobs or checks reuse."""
     for flag in extra:
         key = flag.partition("=")[0]
+        if flag.startswith("-M") or key.startswith("--cl"):
+            raise Error(f"Praxic cannot follow jobs on another cluster, so it does not support {flag}. "
+                        "Submit from a machine of that cluster")
         if (flag.startswith(("-c", "-G", "-N", "-t")) or
                 key in ("--cpus-per-task", "--gpus", "--gpus-per-node", "--nodes", "--time")):
             raise Error(f"Use cores, gpus, nodes and minutes directly instead of {flag}")
@@ -276,12 +287,15 @@ def requests(batch, tasks, *, profiles, automatic):
             slots.append({"name": name, "allocation": allocation, "sbatch": command,
                           "worker": [*worker, "--slot", str(slot)]})
     engine.check_fit(tasks, capacities)
+    if found := next((name for name in _CLUSTERS if os.environ.get(name)), None):
+        raise Error(f"{found} sends jobs to the cluster {os.environ[found]}, where Praxic cannot follow them. Unset "
+                    "it, or submit from a machine of that cluster")
     return slots, capacities
 
 
-def announce(batch, jobs, request=None, outcomes=None, *, before=lambda: None):
+def announce(batch, jobs, request=None, outcomes=None, cluster=None, *, before=lambda: None):
     """Tell the workers which jobs to expect, once nobody submits any more."""
-    news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}}
+    news = {"jobs": jobs, "request": request or None, "outcomes": outcomes or {}, "cluster": cluster}
     if announced(batch) != Record(**news):
         before()
         engine.save(batch / "jobs.json", news)
@@ -295,10 +309,14 @@ def announced(batch):
         return Record()
 
 
-def submit(batch, slots, known, state):
-    """IDs follow the capacities of the pool in submission order."""
+def submit(batch, slots, known, state, where):
+    """IDs follow the capacities of the pool in submission order. ``where`` is the cluster that we expect."""
     source = Path(__file__).resolve().parents[2]
     pool = batch.name
+
+    def tell(request=None):
+        announce(batch, known, request, cluster=where)
+
     for slot, job in enumerate(slots):
         capacity = job["allocation"]
         script = Path(job["sbatch"][-1])
@@ -311,7 +329,7 @@ def submit(batch, slots, known, state):
         if (batch / "cancel").exists():
             request.update(refused=True, reason="cancelled before submission")
             state.update(pool, request=request)
-            announce(batch, known, request)
+            tell(request)
             raise Error(f"Batch {pool} was cancelled during submission")
         state.update(pool, request=request)
         try:
@@ -325,29 +343,39 @@ def submit(batch, slots, known, state):
             if reached or (not known and any(any((batch / d).iterdir())
                                              for d in ("workers", "results", "claims", "logs"))):
                 state.update(pool, request=request)
-                announce(batch, known, request)
+                tell(request)
                 raise Error(f"{exc}. A worker reached the batch. Submission uncertain. "
                             f"Run praxic collect {pool}") from None
             # Earlier workers may still finish. Keep the original allocation
             # for their final report without leaving a pending submission.
             state.update(pool, request={**request, "refused": True})
-            announce(batch, known, {**request, "refused": True})
+            tell({**request, "refused": True})
             raise _Rejected(f"{exc}. {_revision_hint(request)}") from None
         except Error as exc:
             request["reason"] = str(exc)
             if isinstance(exc, _UnconfirmedReply) and exc.stdout:
                 request["stdout"] = exc.stdout
             state.update(pool, request=request)
-            announce(batch, known, request)
+            tell(request)
             raise Error(f"{exc}. Submission uncertain. Run praxic collect {pool}. "
                         f"Resolve the batch before retrying. {_revision_hint(request)}") from None
-        known.append(reply.strip().partition(";")[0])
-        state.update(pool, jobs=known, request=None)
+        job, _, told = reply.strip().partition(";")
+        known.append(job)
+        elsewhere = told and told != where
+        where = told or where
+        # After the last one, nobody submits any more.
+        last = elsewhere or slot + 1 == len(slots)
+        state.update(pool, jobs=known, request=None, cluster=where, **({"submitter": None} if last else {}))
+        if elsewhere and where != cluster():
+            tell()
+            raise Error(f"Slurm gave job {job} of pool {pool} to the cluster {where}, and this machine uses "
+                        f"{cluster() or 'an unknown one'}. Nothing more was submitted. Manage the pool on {where}, or "
+                        f"stop the job with scancel --clusters={where} {job}")
         if (batch / "cancel").exists():
-            announce(batch, known)
+            tell()
             _call("scancel", *known)
             raise Error(f"Batch {pool} was cancelled during submission")
-    announce(batch, known)
+    tell()
     return known
 
 

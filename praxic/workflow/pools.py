@@ -251,20 +251,26 @@ def submitting(record, place):
     return engine._running(process) is not False
 
 
-def poll(pools, state, *, collecting=False):
-    """Check all selected jobs before importing or moving any batch."""
+def poll(pools, state, *, collecting=False, asked=None):
+    """Check all selected jobs before importing or moving any batch.
+
+    ``asked`` remembers the reply of Slurm for a second call about the same jobs.
+    """
     for pool in pools:
         if pool.cluster and pool.cluster != slurm.cluster():
             pool.problem = pool.unchecked = f"its jobs are on the Slurm cluster {pool.cluster}"
     scheduled = {p for p in pools if not p.owner and not p.submitting and not p.unchecked
                  and (p.problem or p.ids or p.pending or not p.known)}
-    queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
+    jobs = tuple(sorted((p.batch.name, *p.ids) for p in scheduled))
+    queue = (asked or {}).pop(jobs, None) or (slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None)
+    if asked is not None and state.records.only_look:
+        asked[jobs] = queue
     for pool in pools:
         pool.resolve(queue if pool in scheduled else None, recover=True, collecting=collecting)
         if pool.changes:
             state.update(pool.batch.name, **pool.changes)
         if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
             slurm.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved),
-                           before=state.records.check_fence)
+                           pool.cluster, before=state.records.check_fence)
         if pool.problem and not pool.confirmed:
             raise Error(pool.unknown or pool.problem)

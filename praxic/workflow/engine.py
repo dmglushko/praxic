@@ -149,8 +149,9 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
     return folder
 
 
-def addition(pool, number):
-    return pool / "additions" / f"{pool.name}.{number}"
+def addition(pool, number, attempt):
+    """A client that was lost may come back and still clear its folder. So each attempt to add has its own."""
+    return pool / "additions" / (attempt or "") / f"{pool.name}.{number}"
 
 
 def entry(pool, number):
@@ -920,7 +921,7 @@ class Worker(_Queue):
                 self.gone.add(record["departed"])
                 self.next_slot += 1
                 continue
-            folder = addition(self.batch, self.next_slot)
+            folder = addition(self.batch, self.next_slot, record.get("attempt"))
             # A network client may see the link before the directory.
             if not (folder / "results").is_dir():
                 return

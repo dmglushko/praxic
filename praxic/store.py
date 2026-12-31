@@ -25,6 +25,10 @@ class Conflict(Error):
     """Someone else changed the study first. Nothing was written, so trying again is safe."""
 
 
+class Unclear(Error):
+    """The change was saved or may have been, so look at the study before you try again."""
+
+
 def report_read_errors(query):
     """Report which file prevented a listing or table from being read."""
     @wraps(query)
@@ -149,7 +153,9 @@ class Blobs:
     def read(self, key):
         try:
             data = self.path(key).read_bytes()
-        except FileNotFoundError:
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ESTALE):
+                raise
             raise Error(f"The bytes of {key[:12]} were deleted. Run the operation again") from None
         if digest(data) != key:
             raise Error(f"Stored copy {key[:12]} is damaged. Delete it and run again")

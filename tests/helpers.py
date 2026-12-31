@@ -113,6 +113,7 @@ def downgrade(study, version):
         old.execute(f"DROP TABLE {table}")
     if version == 11:
         old.execute("ALTER TABLE pool DROP COLUMN cluster")
+        old.execute("ALTER TABLE batch DROP COLUMN attempt")
     old.execute(f"PRAGMA user_version = {version}")
     old.commit()
     old.close()

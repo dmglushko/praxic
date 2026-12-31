@@ -10,7 +10,8 @@ enforces that, and every change of these tables comes after one that all machine
 agree on.
 
 Pools and stored copies are files, which a change of the records cannot undo. So
-only the process that holds the ``claim`` touches them.
+only the process that holds the ``claim`` touches them. Starting a new pool needs no claim: its
+folder is new, and its reservations decide who gets the operations.
 """
 
 import json
@@ -19,7 +20,7 @@ from functools import partial
 from typing import NamedTuple
 
 from .. import machine
-from ..graph.records import change
+from ..graph.records import NeedsClaim, change
 from ..store import Error
 
 
@@ -28,6 +29,7 @@ class Batch(NamedTuple):
     admitted: bool  # whether we know that the workers were given it
     operations: list
     reserved: set  # operations that no other batch may take yet
+    attempt: str | None = None  # which folder an addition has, see engine.addition
 
 
 class Record(NamedTuple):
@@ -79,11 +81,11 @@ class State:
                 **{k: _load(row[k]) for k in Record._fields if k in row.keys()}, batches={})
         for row in db.execute("SELECT * FROM reservation"):
             held.setdefault(row["batch"], set()).add(row["operation"])
-        for row in db.execute("SELECT name, pool, number, admitted, operations FROM batch ORDER BY pool, number"):
+        for row in db.execute("SELECT * FROM batch ORDER BY pool, number"):
             if row["pool"] in pools:
                 pools[row["pool"]].batches[row["name"]] = Batch(
                     row["number"], bool(row["admitted"]), json.loads(row["operations"]),
-                    held.get(row["name"], set()))
+                    held.get(row["name"], set()), row["attempt"] if "attempt" in row.keys() else None)
         return pools
 
     def unread(self):
@@ -131,11 +133,13 @@ class State:
             return None
         return self.records.repeat(work, partial(self.edit, claiming=True))
 
-    def give_back(self, key):
-        """False if someone took it from us."""
+    def give_back(self, key, archived=()):
+        """Say which pools have moved to the archive, and end the claim. False if someone took it from us."""
         def work():
             if not (claim := self.records.claim) or claim["id"] != key:
                 return False
+            for pool in archived:
+                self.archive(pool)
             self._run("DELETE FROM claim")
             return True
         return self.records.repeat(work, partial(self.edit, claiming=True))
@@ -146,23 +150,27 @@ class State:
 
         Both changes also tell others that a plan from before may count on copies that are gone.
         """
+        if not self.records.claim:
+            raise NeedsClaim
+        if now and (active := self.owners()):  # A new pool needs no claim, so one can start at any time.
+            raise Error(f"Collect or cancel the unfinished batches first: {', '.join(active)}")
         self._run("UPDATE claim SET holder = ?", _dump({**self.records.claim, "deleting": now}))
 
     # Change -----------------------------------------------------------------
 
-    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None):
-        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes) VALUES (?, ?, ?, ?, ?)",
-                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}))
+    def add_pool(self, name, **fields):
+        fields = {"name": name, "outcomes": _dump({}), **{k: _dump(v) for k, v in fields.items() if v is not None}}
+        self._run(f"INSERT INTO pool ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})", *fields.values())
 
     @change
-    def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
+    def add_batch(self, pool, name, number, operations, *, admitted, reserve=None, attempt=None):
         """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""
         reserve = operations if reserve is None else reserve
         if held := self.holders(set(reserve)):
-            operation, (_, batch) = min(held.items())
-            raise Error(f"Batch {batch} already holds {operation!r}. Collect it first")
-        self._run("INSERT INTO batch (name, pool, number, admitted, operations) VALUES (?, ?, ?, ?, ?)",
-                  name, pool, number, admitted, json.dumps(operations))
+            operation, (holder, batch) = min(held.items())
+            raise Error(f"Batch {batch} already holds {operation!r}. Collect {holder} later, or cancel it")
+        self._run("INSERT INTO batch (name, pool, number, admitted, operations, attempt) VALUES (?, ?, ?, ?, ?, ?)",
+                  name, pool, number, admitted, json.dumps(operations), attempt)
         for operation in reserve:
             self._run("INSERT INTO reservation VALUES (?, ?)", operation, name)
 
@@ -175,9 +183,13 @@ class State:
     def drop_pool(self, pool):
         self._run("DELETE FROM pool WHERE name = ?", pool)
 
+    @change
     def update(self, pool, **fields):
-        self._run(f"UPDATE pool SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?",
-                  *map(_dump, fields.values()), pool)
+        """Change these fields, if there is such a pool and they differ."""
+        row = self._db.execute("SELECT * FROM pool WHERE name = ?", (pool,)).fetchone()
+        fields = {k: value for k, v in fields.items() if row and row[k] != (value := _dump(v))}
+        if fields:
+            self._run(f"UPDATE pool SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?", *fields.values(), pool)
 
     def report(self, batch):
         """What earlier polls of a batch imported."""

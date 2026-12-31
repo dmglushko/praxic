@@ -332,15 +332,18 @@ from praxic.workflow.state import State
 def stop(stage):
     if stage == {point!r}:
         os.kill(os.getpid(), signal.SIGKILL)
-update, call = State.update, slurm._call
+update, call, submit = State.update, slurm._call, slurm.submit
 def write(self, pool, **fields):
     update(self, pool, **fields)
-    stop('registered' if 'submitter' in fields else 'saved' if 'jobs' in fields else 'intent')
+    stop('saved' if 'jobs' in fields else 'intent')
 def request(*args):
     reply = call(*args)
     stop('reply')
     return reply
-State.update, slurm._call = write, request
+def registered(*args):
+    stop('registered')
+    return submit(*args)
+State.update, slurm._call, slurm.submit = write, request, registered
 praxic.open_study().submit()
 """)
                 _, error = proc.communicate(timeout=10)

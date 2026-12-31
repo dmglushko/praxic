@@ -220,7 +220,7 @@ praxic.open_study().add(sys.argv[1], 'o1')
         report = self.study.collect(pool)[pool]
         self.assertTrue(report["closed"])
         self.assertNotIn("additions", report)
-        self.assertFalse(engine.addition(batch, 1).exists())
+        self.assertEqual(list((batch / "additions").iterdir()), [])
         self.assertEqual(self.study.run("o1")["ran"], ["w1"])
 
     def test_added_work_survives_takeover_and_repeated_polling(self):
@@ -557,7 +557,8 @@ s.collect(sys.argv[1])
         s.collect(pool)
         self.assertEqual(s.run_of("o0")["id"], old)
         added = s.add(pool, "o1")["batch"]
-        path = root / "additions" / added / "results/0"
+        folder, = (root / "additions").glob(f"*/{added}")
+        path = folder / "results/0"
         self.wait_for(path.exists)
         path.write_bytes(b"{")
         self.assertIn("w1", s.collect(pool)[pool]["additions"][added]["failed"])
