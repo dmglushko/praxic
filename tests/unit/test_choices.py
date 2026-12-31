@@ -13,11 +13,11 @@ from tests.scenarios.test_choices import REFINE, SOLVE, Refinement
 from tests.workflow.helpers import SlurmCase
 
 
-def format_11(study):
+def without_decisions(study, version=11):
     """As the Praxic before decisions left it."""
     for table, column in (("data", "followed"), ("operation", "chosen"), ("pool", "follower")):
         study.records.db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
-    study.records.db.execute("PRAGMA user_version = 11")
+    study.records.db.execute(f"PRAGMA user_version = {version}")
 
 
 class Local(Refinement, StudyCase):
@@ -28,7 +28,7 @@ class Local(Refinement, StudyCase):
         s.use("copy", name="c", inputs={"x": "a"}, outputs={"o": "b"})
         batch = stranded(s, "b")
         engine.work(batch)
-        format_11(s)
+        without_decisions(s)
         with open_study(self.root, read_only=True) as reader:
             self.assertIn(batch.name, reader.status()["running"])
         self.assertEqual(s.records.version, 11)
@@ -38,6 +38,18 @@ class Local(Refinement, StudyCase):
         self.assertEqual((s.records.version, self.state("b")), (VERSION, "current"))
         self.refinement()
         self.assertTrue(s.run()["current"])
+
+    def test_format_12_without_decision_columns_can_continue_after_collection(self):
+        s = self.study
+        s.template("copy", "cp {x:path} {o}", outputs=["o"])
+        s.value("a", 1)
+        s.use("copy", name="c", inputs={"x": "a"})
+        batch = stranded(s)
+        engine.work(batch)
+        without_decisions(s, 12)
+        self.assertEqual(s.collect()[batch.name]["ran"], ["c"])
+        s.use("copy", name="another", inputs={"x": 2})
+        self.assertTrue(s.run()["succeeded"])
 
     def random_changes(self, seed):
         roll, s = random.Random(seed), self.study

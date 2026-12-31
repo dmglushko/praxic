@@ -983,21 +983,39 @@ class Study(Graph):
                 raise Error(f"Cannot plan around {', '.join(sorted(excluded))}. This is a bug in Praxic")
             plan = None
 
-    def _failed_commands(self, names):
-        """The commands that failed, even if a step has since reused a different result."""
-        links = Links(self)
-        for name, entry in self.batches.state.failures().items():
-            if "blocked_by" in entry or names is not None and name not in names:
-                continue
-            if (op := self.records.ops.get(name)) and (
-                    match := self._last_failure(op, entry, links, bindings=entry.get("bindings"))):
-                yield op, entry, match
-
     def _known_failures(self, names=None):
-        known = Known()
-        for op, entry, _ in self._failed_commands(names):
-            for request in entry.get("requests") or [self._resources(op)]:
-                known.fail(op["name"], self.recipe(op), request, entry["inputs"])
+        """Index the last attempt of every participating step by what actually ran."""
+        known, latest, links = Known(), self.batches.state.failures(), Links(self)
+        for name, entry in latest.items():
+            if names is not None and name not in names:
+                continue
+            op = self.records.ops.get(name)
+            if not op or op["kind"] != "execute":
+                continue
+            if "operation" in entry:
+                if entry["operation"] != self.records.op_ids[name]:
+                    continue  # removed and declared again
+                recipe, requests = entry["recipe"], [entry["resources"]]
+            else:
+                # Earlier batches identified the step only by a digest of its declaration.
+                # A blocked descendant with missing inputs shared no attempt.
+                if None in entry["inputs"].values() or not self._last_failure(
+                        op, entry, links, bindings=entry.get("bindings")):
+                    continue
+                recipe, requests = self.recipe(op), entry.get("requests") or [self._resources(op)]
+
+            # Credit the original command while it still has this failure. Older records
+            # of a shared step have neither the error nor the inputs the command received.
+            cause = entry.get("blocked_by", name)
+            root = latest.get(cause, {})
+            if (root.get("batch") != entry["batch"] or "error" not in root or cause not in self.records.ops
+                    or "operation" in root and root["operation"] != self.records.op_ids[cause]):
+                if "error" not in entry:
+                    continue
+                cause = name
+            actual = entry.get("ran", latest[cause]["inputs"])
+            for request in requests:
+                known.fail(cause, recipe, request, actual)
         return known
 
     def _tasks(self, plan, *, dry_run=False):
@@ -1038,12 +1056,12 @@ class Study(Graph):
                         values[port] = {**ref, "name": row["name"]}
                     counted[port] = {**ref, "name": own.get(port)}
                 recipe = self.recipe(op)
-                bindings = self._bindings(op)
-                declaration = self._attempt_basis(op, bindings)
+                attempt = {"operation": self.records.op_ids[op["name"]],
+                           "declaration": self._attempt_basis(op, self._bindings(op)),
+                           "recipe": recipe, "resources": self._resources(op)}
                 if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                     same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
-                                        "declaration": declaration, "resources": self._resources(op),
-                                        "recipe": recipe, "ignored": sorted(ignored), "fresh": False}
+                                        **attempt, "ignored": sorted(ignored), "fresh": False}
                     twins_of.setdefault(twin, []).append(same[op["name"]] | {"name": op["name"]})
                     continue
                 twins.add(op["name"], recipe, counted)
@@ -1052,11 +1070,11 @@ class Study(Graph):
                     program = self._program(op, program)
                 tasks.append({
                     "name": op["name"], "program": program, "argv": spec["argv"],
-                    "declaration": declaration, "bindings": bindings,
+                    **attempt,
                     "names": names, "values": values, "stage": stage,
                     "outputs": spec["outputs"], "inputs": counted, "ignored": sorted(ignored),
                     "wanted": wanted, "fresh": op["name"] in plan["fresh"],
-                    "recipe": recipe, "resources": self._resources(op), "env": spec.get("env", {}),
+                    "env": spec.get("env", {}),
                 })
                 if not dry_run and fixed.keys() != counted.keys():
                     # The bytes of some inputs appear only during the run. Take along

@@ -276,6 +276,9 @@ that on with `loginctl enable-linger`. If your site does not allow it, ask the a
 - **Failed work** is not tried again until you change it or `submit` it yourself, also not
   as a step with another name. When steps share a command, its failure counts
   for the inputs it actually received and each step's requested limits.
+  Each step remembers the attempt even if you remove another step or a
+  decision swaps their inputs. Reusing a result can clear the failure mark
+  on that result without making `follow` retry the failed command.
   The report names the command that failed even if you asked only for another
   step that needs the same work. A command running when its job ended,
   for example at walltime, gets three allocations. Steps that had no turn yet

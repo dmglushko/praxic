@@ -373,8 +373,12 @@ class Follower:
             # Equal work can fail outside the graph above the targets.
             causes = {self.fails[name] for name in lacking(self.fails)} - report["failed"].keys() - given_up
             if causes:
-                for op, _, failure in study._failed_commands(causes):
-                    report["failed"][op["name"]] = {"results": list(op["outputs"].values()), **failure}
+                latest = study.batches.state.failures()
+                for name in sorted(causes):
+                    op = study.records.ops.get(name)
+                    if op and "error" in (entry := latest.get(name, {})):
+                        failure = failures.describe(study.home, entry, command=True)
+                        report["failed"][name] = {"results": list(op["outputs"].values()), **failure}
             report["unfinished"] = lacking(sorted(lost))
             report["blocked"] = [name for name in lacking(dict.fromkeys([*check.get("blocked", {}), *self.fails]))
                                  if name not in report["failed"] and name not in lost]

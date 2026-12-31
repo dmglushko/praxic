@@ -312,7 +312,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Studies in formats 9 to 11** can be read. The first change makes them format 12,
+- **Studies in formats 9 to 12** can be read. The first change makes them format 13,
   which earlier versions refuse. Finish and collect the batches of formats 9 and 10 with
   the version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`

@@ -411,8 +411,12 @@ the GPU study running while Praxic changed: collecting batches of earlier
 versions, and warnings about workers that ignored settings. None of the 101
 studies checked needed those warnings. Revisit the reader once no studies need format 9.
 
-Format 12 (2026-12-30) adds [decisions](#r64-a-decision-is-a-result-that-names-steps-2026-12-30).
-Pools of format 11 can still be collected.
+Format 13 (2026-12-31) adds [decisions](#r64-a-decision-is-a-result-that-names-steps-2026-12-30).
+Two versions used format 12, one with tags and one with decisions. Assuming
+that both had the columns for decisions broke the first new operation or
+pool in a study with tags. Add only missing columns on the first write.
+Keep the tag tables and collect existing format 8 batches from either version.
+Revisit the two layouts when retiring the format 12 reader.
 
 Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decisions.md#r57-keep-the-state-of-pools-in-the-study-database-2026-12-30).
 Formats 9 and 10 can be read, and the first change upgrades them. A study with
@@ -752,10 +756,12 @@ of a local `run` waste much time, or when studies can be changed from several ho
 
 ### Keep each request with the command that failed (2026-12-31)
 
-Record every participating step's limits on the failed command. Reconstructing
-them from blocked steps lost a limit as soon as one reused another result.
-Use the same requests when counting lost allocations. Keep the failed
-command's name so a blocked step can point to its cause even across branches.
+Each step that shared a failed command keeps its own request and the inputs
+the command received. Keeping all the requests on the step that ran it lost
+the failure when that step changed or disappeared. Checking each result's
+current binding also lost the failure after reuse. Keep that check for result
+marks. Count lost allocations under the same requests. Name the original
+command while its failure is still recorded, even across branches.
 After cancellation only the commands that would start count, since a step
 that shares one starts nothing. Revisit if we keep a history of attempts.
 

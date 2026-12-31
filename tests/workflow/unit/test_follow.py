@@ -3,12 +3,14 @@
 import contextlib
 import io
 import threading
+from pathlib import Path
 from unittest import mock
 
 from praxic import Error, cli, irrelevant, unattended
 from praxic.unattended import Follower
 from praxic.workflow import engine, slurm
 from praxic.workflow.batches import Batches
+from tests.helpers import stranded
 from tests.unit.test_decisions import DecisionCase, step
 from tests.workflow.helpers import SlurmCase
 
@@ -160,6 +162,36 @@ class Answers(FollowCase):
         self.refused("d", blocked="b", failed="Exit status 3")
         self.assertEqual((self.root / "tries").read_text(), "x\n")
         self.assertIn("FAILED b: a does the same work and failed", self.lines)
+
+
+class Upgrades(FollowCase):
+    def setUp(self):
+        super().setUp()
+        for name, limit in (("a", 10), ("b", 20)):
+            self.study.template(f"job{limit}", "false {x:path} {o}", outputs=["o"], resources={"seconds": limit})
+            self.study.use(f"job{limit}", name=name, inputs={"x": "one"}, outputs={"o": f"{name}.out"})
+
+    def test_collect_shared_failure_from_main(self):
+        pool = stranded(self.study, jobs=["17"])
+        # Written by stranded with these declarations on 92be91f and c46dada, byte for byte.
+        fixture = Path(__file__).with_name("shared-format-8.json")
+        (pool / "manifest.json").write_bytes(fixture.read_bytes())
+        engine.work(pool, slot=0, cores=1, memory=2048)
+        report = self.finish(pool.name)
+        self.assertEqual((list(report["failed"]), report["blocked"]), (["a"], ["b"]))
+        self.assertEqual(list(self.follow("b")["failed"]), ["a"])
+        self.assertEqual(self.jobs(), 0)
+
+    def test_old_failure_records_remember_each_limit(self):
+        self.study.run()
+        state = self.study.batches.state
+        for name, entry in state.failures().items():
+            fields = {"pool", "batch", "directory", "declaration", "inputs", "logs", "blocked_by"}
+            if name == "a":
+                fields.add("error")
+            state.set_failure(name, {k: v for k, v in entry.items() if k in fields})
+        self.assertEqual(list(self.follow("b")["failed"]), ["a"])
+        self.assertEqual(self.jobs(), 0)
 
 
 class Allocations(FollowCase):

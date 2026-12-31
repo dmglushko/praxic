@@ -29,8 +29,8 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 12
-OLDER = 9, 10, 11  # these can be read, and the first change makes them current
+VERSION = 13
+OLDER = 9, 10, 11, 12  # these can be read, and the first change makes them current
 POOLED = 11  # since this format the study knows its pools
 SCHEMA = """
 CREATE TABLE data (

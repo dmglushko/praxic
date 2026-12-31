@@ -28,13 +28,13 @@ def requests(manifest):
     """Each command represents every request that shared it, even after a step gets a result elsewhere."""
     found = {name: [asked(task)] for name, task in manifest["tasks"].items()}
     for twin in manifest["twins"].values():
-        found[twin["of"]].append(asked(twin))
+        if "resources" in twin:  # earlier format 8 batches kept only the command's limits
+            found[twin["of"]].append(asked(twin))
     return found
 
 
 def update(state, pool, batch, manifest, pending, results, report):
     """Only newly collected commands count. Earlier polls can be in this report too."""
-    limits = requests(manifest) if report["failed"] else {}
     for name in pending:
         task = manifest["tasks"].get(name) or manifest["twins"][name]
         outcome = report["operations"][name]
@@ -48,19 +48,21 @@ def update(state, pool, batch, manifest, pending, results, report):
             }
             if outcome == "blocked":
                 entry["blocked_by"] = result.get("blocked_by") or task["of"]
-                if "blocked_by" not in result:
-                    # The command that failed was also its own, but it can have got other ignored inputs.
-                    entry["ran"] = inputs(manifest["tasks"][task["of"]], results)
-            else:
+            if "blocked_by" not in result:
+                # A shared failure belongs to each participant. A missing parent ran no such command.
+                command = task.get("of", name)
+                if command != name:
+                    entry["ran"] = inputs(manifest["tasks"][command], results)
+                if "operation" in task:
+                    entry.update(operation=task["operation"], recipe=task["recipe"], resources=asked(task))
                 log = result.get("facts", {}).get("log_file")
-                entry.update(requests=limits[name], bindings=task.get("bindings"),
-                             error=result["error"], logs=[log] if log else report["logs"][name])
+                entry.update(error=result["error"], logs=[log] if log else report["logs"][command])
             state.set_failure(name, entry)
 
 
-def describe(home, failure):
+def describe(home, failure, *, command=False):
     """The same publication moves from an active pool to its archive."""
-    if "blocked_by" in failure:
+    if "blocked_by" in failure and not command:
         return {"batch": failure["batch"], "blocked_by": failure["blocked_by"]}
     pool = failure["pool"]
     logs = []

@@ -419,6 +419,47 @@ class Sharing(FollowCase):
                     used = action == "use"
                     self.assertEqual((report["current"], list(report["problems"])), (used, [] if used else ["unused"]))
 
+    def reassigned(self, seed):
+        """Keep failed inputs in play under other names as the rule changes its mind."""
+        s, roll, log = self.study, random.Random(seed), self.root / "calls"
+        for limit in (10, 20):
+            s.template(f"job{limit}", ["sh", "-c", f"echo {{x:value}} >> {log}; test {{x:value}} = 9 && echo ok > {{o}}"],
+                       outputs=["o"], resources={"seconds": limit})
+        first, second = roll.sample([1, 2], 2)
+        limit = roll.choice([10, 20])
+        action = roll.choice(["remove", "change", "swap", "replace"])
+        expected = [str(first)]
+        if action in ("swap", "replace"):
+            def choose(a, b):
+                steps = [step(name, x=x, use=f"job{limit}") for name, x in (("a", a), ("b", b))]
+                self.decide("d", *steps)
+
+            choose(first, second if action == "swap" else first)
+            self.follow("d")
+            if action == "swap":
+                choose(second, first)
+                expected.append(str(second))
+            else:
+                choose(9, first)
+                expected.append("9")
+        else:
+            def use(name, x, seconds):
+                s.use(f"job{seconds}", name=name, inputs={"x": x}, outputs={"o": f"{name}.out"})
+
+            use("a", first, limit)
+            use("b", first, roll.choice([10, 20]))
+            self.follow()
+            if action == "remove":
+                s.remove("a", cascade=True)
+            else:
+                use("a", 9, limit)
+                expected.append("9")
+        for targets in ((), ("b",), ()):
+            report = self.follow(*targets)
+            self.assertFalse(report["succeeded"], report)
+            self.assertTrue(report["failed"], report)
+            self.assertCountEqual(log.read_text().split(), expected, (seed, action, report))
+
     def attempts(self, seed, restore):
         s, roll, log = self.study, random.Random(seed), self.root / "calls"
         limits = roll.sample([10, 20, 30], 2)
@@ -461,6 +502,10 @@ class Sharing(FollowCase):
         if not restore and both_ignore:
             self.assertTrue(self.follow("a")["succeeded"])
             self.assertNotIn("failures", s.check("a"))
+
+
+for seed in (0, 1, 3, 6, 8, 12):
+    setattr(Sharing, f"test_reassigned_{seed}", lambda self, seed=seed: self.reassigned(seed))
 
 
 # Both limit orders, and a case where even the step that ran later takes another result.

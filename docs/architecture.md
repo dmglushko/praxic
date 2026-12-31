@@ -91,11 +91,15 @@ tag can use a strict step's result, but cannot speak for what the strict
 step would run.
 
 - The command gets the largest requested memory and time. Its failure counts
-  under each request that shared it. Keep those requests with the command that
-  failed. A step getting its result elsewhere later changes nothing about
-  that attempt. Lost allocations count the same way. To mark a result as
-  failed, also check that it still points to the run it had at submission.
-  Reuse can clear the mark while the command remains known to have failed.
+  under each request that shared it. Each participating step remembers the
+  same recipe and actual inputs under its own limits until another attempt
+  replaces that record or the step is removed. Changing or removing one
+  step leaves the other step's record intact. Swapping inputs between steps
+  with the same recipe and limits repeats known work. Lost allocations
+  count the same requests.
+- A failure mark on a result has a stricter test. The step must still have
+  the declaration, inputs and result binding it had at submission. Reuse
+  can clear the mark while the command remains known to have failed.
 - `Study._new_work` holds back steps that can use work in progress or would
   repeat failed work under the same limits. After a cancellation, compare
   only the commands the next plan would launch with what the pool left undone.
@@ -318,12 +322,15 @@ It only considers newly collected commands. Later polls of an open pool
 cannot reinstate an earlier failure after a successful retry. An entry
 stores a digest of the declaration at submission, available input digests
 and paths relative to the batch. A blocked entry names a failed ancestor
-in `blocked_by` in place of an error. Reads follow missing inputs through the
-current graph to a matching failure. If a parent failed again, reports
+in `blocked_by`. Reads follow missing inputs through the current graph to
+a matching failure. If a parent failed again, reports
 keep the blocked attempt's batch and give the newer failure's `cause_batch`.
-A twin with all inputs available shared the failed command in its own batch. Logs can move
-from an active pool to its archive. These records guide retries without changing
-freshness or delivery of notices.
+A twin with all inputs available shared the failed command in its own batch.
+It also records the error and the actual inputs in `ran`. The operation ID
+distinguishes a step from a later one created under the same name.
+Older entries have only the declaration digest. While it matches, read
+the limits from that declaration and the actual inputs from the command
+in the same batch. Logs can move from an active pool to its archive.
 
 A final Slurm collection checks each apparently missing result with an
 exclusive directory creation at its exact path. This cannot replace a
