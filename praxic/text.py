@@ -71,14 +71,14 @@ def notes(r):
     yield from _hidden(r)
 
 
-def _hidden(r):
+def _hidden(r, advice="Add --include-hidden to have them too."):
     if not (hidden := r.get("hidden")):
         return
     if count := hidden["left_out"]:
         tags = ", ".join(f"{tag} {n}" for tag, n in hidden["tags"].items())
         states = ", ".join(f"{n} {state}" for state, n in sorted(hidden["states"].items()))
         yield (f"Hidden: {count} {'item' if count == 1 else 'items'} left out by tag ({tags}). "
-               f"State: {states}. Add --include-hidden to have them too.")
+               f"State: {states}. {advice}")
     for key, label in (("needed", "Left out, although it has a problem and visible results rest on it"),
                        ("included", "Included although a tag hides it")):
         if found := hidden.get(key):
@@ -209,14 +209,20 @@ def trace(r, *, levels=None):
     if blocked := r.get("last_blocked"):
         yield _blocked(blocked)
     prefix = "So far the trace reaches " if r.get("stopped_at") else "It rests on "
-    yield prefix + _many(r["assumptions"], len(r["assumptions"]), "assumption")
+    many = _many((), len(r["assumptions"]), "assumption")
+    if count := r.get("assumptions_left_out"):
+        many += f" shown here and {count} left out"
+    yield prefix + many + (":" if r["assumptions"] else "")
     yield from (f"  {data_line(a)}" for a in r["assumptions"])
     if r.get("stopped_at"):
         yield f"Not followed further: {', '.join(r['stopped_at'])}"
     if r["steps"]:
         yield "Steps, newest first:"
     for name, step in r["steps"].items():
-        yield f"  {name} <- {step['operation']}: {', '.join(step['rests_on'])}"
+        rests_on = [*step["rests_on"], *([f"{step['left_out']} hidden"] if "left_out" in step else [])]
+        yield f"  {name} <- {step['operation']}: {', '.join(rests_on)}"
+        if further := step.get("through_hidden"):
+            yield f"      through what is hidden: {', '.join(further)}"
         for skip in step.get("skipped", ()):
             yield f"      {skip['because']} stands in for {skip['input']}"
         for item in step.get("does_not_count", ()):
@@ -225,6 +231,7 @@ def trace(r, *, levels=None):
         yield "Recorded, but not declared as inputs:"
         for where, names in r["environment_not_declared"].items():
             yield f"  {where}: {', '.join(names)}"
+    yield from _hidden(r, "Leave out --exclude-hidden to see them.")
 
 
 def affects(r):
@@ -645,7 +652,9 @@ FORMATS = {
 def render(command, result, **options):
     shaped = {}
     if command != "tags" and isinstance(result, dict):
-        shaped = {key: result[key] for key in ("selected", "hidden") if key in result}
+        # Without a condition, this entry of a trace is about its steps, so the trace explains it.
+        shaped = {key: result[key] for key in ("selected", "hidden") if key in result
+                  and not (command == "trace" and "selected" not in result)}
         result = {key: value for key, value in result.items() if key not in shaped}
     # Without anything to report on, "All results are up to date" would mislead.
     # These commands also judge hidden matches, so then they have something to say.
