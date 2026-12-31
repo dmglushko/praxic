@@ -15,6 +15,9 @@ iterating, `-k PATTERN` to filter by name, `-j N` to set worker count, or
 `python3 -m unittest discover -t . -s tests` and `python3 -m pytest -q tests`
 also work.
 
+All suites that you run with `python3 -m tests` on one machine share 12 slots, also from
+other worktrees. A suite that says it is waiting continues when a slot is free.
+
 Tests work in temporary directories, without a network. Those that need Lean are
 skipped unless you set `PRAXIC_LEAN` to an unpacked Lean 4.37.0 release. Slurm
 tests use small stand-ins for `sbatch`, `squeue` and `scancel`.

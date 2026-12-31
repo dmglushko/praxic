@@ -173,7 +173,7 @@ engine.main()
         until = time.monotonic() + 10
         while not condition():
             self.assertLess(time.monotonic(), until)
-            os.sched_yield()
+            time.sleep(0.005)
 
     def end(self, pool):
         (self.home / "queue").write_text("")

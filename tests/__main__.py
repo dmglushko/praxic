@@ -8,6 +8,7 @@ Usage:
 """
 
 import argparse
+import fcntl
 import io
 import multiprocessing
 import os
@@ -17,11 +18,35 @@ import unittest
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = Path(__file__).resolve().parent
+SLOTS = 12  # Units that may run at once on this machine, over all suites and checkouts.
+SLOT_FILE = Path(f"/tmp/praxic-tests-{os.getuid()}.lock")
+_told = multiprocessing.get_context("fork").Event()
+
+
+@contextmanager
+def _slot():
+    """Hold one byte of a shared file. Linux frees it if this process dies, and forks do not inherit it."""
+    with open(SLOT_FILE, "ab") as file:
+        while not any(_try_lock(file, number) for number in range(SLOTS)):
+            if not _told.is_set():
+                _told.set()
+                print(f"Waiting for other test suites (at most {SLOTS} tests at once on this machine).",
+                      file=sys.stderr, flush=True)
+            time.sleep(0.05)
+        yield
+
+
+def _try_lock(file, number):
+    try:
+        fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, number)
+        return True
+    except BlockingIOError:
+        return False
 
 
 class _Outcome(unittest.TestResult):
@@ -154,7 +179,7 @@ def _run_unit(item):
     name, spec = item
     out, err = io.StringIO(), io.StringIO()
     outcome = _Outcome()
-    with redirect_stdout(out), redirect_stderr(err):
+    with _slot(), redirect_stdout(out), redirect_stderr(err):
         if isinstance(spec, list):
             loader = unittest.TestLoader()
             suite = unittest.TestSuite(loader.loadTestsFromName(test_id) for test_id in spec)

@@ -1236,6 +1236,23 @@ Removing a history entry is explicit. It cannot change a binding or erase
 the outcome of a submission. A pool report and its logs can describe
 several commands and still be owed to another caller.
 
+## R73. Test suites on one machine share a limit (2026-12-31)
+
+Agents cannot see each other's test runs. Five suites at once once reached a load of about 56
+on 16 processors, where tests with short deadlines could fail by chance. `python3 -m tests`
+now takes one of 12 slots for each test, or group of tests with a shared fixture. The slots are
+locks on one file in `/tmp`, so all checkouts of a user share them and Linux frees those of a
+killed process. Each suite still runs 4 tests at a time by default.
+
+With five full suites started together, the peak load fell from 29 to 19 and the processor time
+by 17%, but the last suite finished after 498 s instead of 445 s. We accept that for more room
+before deadlines. No test failed either way.
+
+We rejected one suite at a time, because a short run would wait for a full one, a lower default
+for each suite, because it slows single runs and still sets no total, and checking the load first,
+because it lags. Plain `unittest` and `pytest` are not limited. Change the number if tests still
+fail under load, or if waiting becomes a nuisance.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
