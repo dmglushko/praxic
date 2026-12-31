@@ -306,7 +306,7 @@ class Records:
                 raise Error(f"Cannot find the start of this study, {self.files.path(0)}. Either this is an "
                             "incomplete copy, or this machine cannot see that file yet. Try again")
             time.sleep(0.02)
-        self._gaps = self.files.missing()
+        self._gaps = self.files.missing(covered=self._number)
         if needed := [number for number in self._gaps if number > self._number]:
             raise incomplete(needed)
         for number, key, path, data in later:
@@ -466,7 +466,7 @@ class Records:
                 self._depth = depth + 1
                 yield
             finally:
-                self._depth = depth
+                self._depth = min(self._depth, depth)
 
     # Change -----------------------------------------------------------------
 
@@ -508,7 +508,11 @@ class Records:
             yield
         except BaseException as exc:
             if not isinstance(exc, Exception):
-                self._depth, self._calls, self._attempt = depth, calls, attempt
+                # contextlib can close an abandoned inner generator after its caller has already
+                # unwound. It must never put the caller back inside a finished block.
+                self._depth = min(self._depth, depth)
+                self._calls = min(self._calls, calls)
+                self._attempt = min(self._attempt, attempt)
                 self._unsure, self.only_look = True, False
                 self.db.leave()
                 self.files.let_go()

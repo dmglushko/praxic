@@ -377,7 +377,7 @@ class Filesystem(MachineCase):
         def lost(source, target):  # The other one overwrote ours before we looked.
             LINK(source, target)
             Path(target).unlink()
-            Path(target).write_text("another change")
+            Path(target).write_bytes(self.path(1).read_bytes())  # Another complete change with a valid id.
 
         self.at_link(instead=lost)
         with self.assertRaisesRegex(Error, "does not keep hard links exclusive"):

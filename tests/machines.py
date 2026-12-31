@@ -36,7 +36,7 @@ def on(name, *, host=None):
 
 
 def interrupted(act, step, functions=None):
-    """Do this, but press Ctrl-C right before line number ``step`` of Praxic that it runs, or of these functions.
+    """Do this, but press Ctrl-C right before line number ``step`` in Praxic or contextlib, or in these functions.
 
     Returns None if it got that far, and else how many lines there were.
     """
@@ -45,7 +45,7 @@ def interrupted(act, step, functions=None):
     def trace(frame, event, _):
         nonlocal lines
         code = frame.f_code
-        if not code.co_filename.startswith(PRAXIC):
+        if not code.co_filename.startswith(PRAXIC) and code.co_filename != contextlib.__file__:
             return None
         if event == "line" and (not functions or code.co_name in functions):
             lines += 1

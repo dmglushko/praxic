@@ -744,8 +744,10 @@ On 31 December 2026 the first two-node check on BeeGFS found two more constraint
 - BeeGFS refused to move an open file between folders. When that happens, give it a private
   name in its own folder. Linking it elsewhere and then unlinking the public name would let
   a late machine unlink a copy after someone else restored it. On the way back a hard link is
-  safe because only the private name goes away. Revisit this if looking for private names
-  on every pool check becomes costly.
+  safe because only the private name goes away. Linux can forbid linking another user's
+  read-only copy. In that case restore it with a rename in the same folder, copying and
+  checking it there first if needed. This keeps read-only files protected. Revisit this
+  if copying large files or looking for private names on every pool check becomes costly.
 
 A plan can also go stale without a change to the records. Check the source files again
 before reserving work. If the results requested, the runs to reuse or the commands changed,

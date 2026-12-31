@@ -182,6 +182,8 @@ behind, the next caller on this machine removes it.
    lost, `take-over` moves them back, or else the next holder of the claim. The lost process may wake and move one
    more, so they are brought back one by one, and only an empty folder is removed.
    Restoration first links the public name if it is absent and then removes the private name.
+   If Linux forbids a hard link to another user's read-only file, Praxic renames it within
+   the folder or writes a private copy there, checks its digest and renames it into place.
    A crash can leave both names. Repeating the restoration is safe. Every client preparing
    pool work checks for private names in both places, even if the claim folder is already gone.
 

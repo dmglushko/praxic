@@ -337,7 +337,7 @@ class Storage(StudyCase):
         files.save_copy(1, s.records.last, s.records.db.serialize())
         copy, = files.copies.glob("*.db")
         read = Path.read_bytes
-        for answer in (FileNotFoundError(), OSError(errno.ESTALE, "stale"), OSError(errno.EIO, "read"), b""):
+        for answer in (FileNotFoundError(), OSError(errno.ESTALE, "stale"), OSError(errno.EIO, "read"), b"", bytes(17)):
             unseen = {files.path(0), files.path(1), copy}
 
             def briefly(path, unseen=unseen, answer=answer):
@@ -374,3 +374,116 @@ class Storage(StudyCase):
 
         with mock.patch.object(os, "listdir", stale), mock.patch.object(Path, "stat", briefly):
             self.assertTrue(s.verify()["complete"])
+
+    def test_a_late_exit_of_an_interrupted_change_cannot_hide_newer_changes(self):
+        self.study.value("x", 0)
+        for step in range(1, 1000):
+            with praxic.open_study(self.root) as s:
+                finished = interrupted(lambda step=step: s.value("mine", step), step, {"__exit__"})
+                self.study.value("x", step)
+                self.assertEqual(s.read("x"), str(step).encode(), step)
+                if finished is not None:
+                    self.assertGreater(finished, 0)
+                    return
+        self.fail("Never finished the change")
+
+    def test_a_brief_bad_checksum_during_a_read_or_a_link(self):
+        s, read = self.study, changes._bytes
+        s.value("x", 0)
+        for where in ("read", "still", "link"):
+            for bad in (lambda d: d[:10], lambda d: d[:len(d)//2], lambda d: bytes(len(d))):
+                with self.subTest(where=where, bad=bad), praxic.open_study(self.root) as other:
+                    files = s.records.files
+                    files._seen = None
+                    target = files.path(s.records._number + (where != "still"))
+                    if where == "read":
+                        other.value("x", s.records._number + 1)
+                    hits = []
+
+                    def briefly(path, bad=bad, target=target, hits=hits):
+                        data = read(path)
+                        if path == target and data:
+                            hits.append(1)
+                            if len(hits) == 1:
+                                return bad(data)
+                        return data
+
+                    with mock.patch.object(changes, "_bytes", briefly):
+                        if where == "link":
+                            s.value("x", s.records._number + 1)
+                        self.assertEqual(s.read("x"), other.read("x"))
+                        self.assertGreaterEqual(len(hits), 2)
+
+    def test_stat_before_a_link_can_fail_briefly(self):
+        s, stat = self.study, Path.stat
+        for code in (errno.ESTALE, errno.EIO):
+            paths = {s.records.files.path(s.records._number + 2)}
+
+            def briefly(path, paths=paths, code=code, **options):
+                if path in paths:
+                    paths.remove(path)
+                    raise OSError(code, "try again")
+                return stat(path, **options)
+
+            with mock.patch.object(Path, "stat", briefly):
+                s.value("x", code)
+                self.assertFalse(paths)
+                self.assertEqual(s.read("x"), str(code).encode())
+
+    def test_restore_when_another_user_owns_the_read_only_copy(self):
+        s = self.study
+        s.value("x", "old")
+        path = s.blobs.path(s.digest_of(s.data("x")))
+        aside = s.home / "aside" / "lost" / path.name
+        aside.parent.mkdir(parents=True)
+        path.rename(aside)
+        link = os.link
+
+        def protected(src, dst, **options):
+            if src == aside:
+                raise PermissionError(errno.EPERM, "protected hard links")
+            return link(src, dst, **options)
+
+        replace = os.replace
+
+        def stop_after_publication(src, dst):
+            replace(src, dst)
+            if dst == path:
+                raise KeyboardInterrupt
+
+        with aside.open("rb") as reader, mock.patch.object(os, "link", protected):
+            with mock.patch.object(os, "replace", stop_after_publication), self.assertRaises(KeyboardInterrupt):
+                s.clean()
+            self.assertEqual(aside.read_bytes(), path.read_bytes())
+            s.clean()
+            self.assertEqual(reader.read(), b"old")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o444)
+            self.assertFalse(aside.exists())
+            self.assertEqual(s.read("x"), b"old")
+
+    def test_a_gap_before_a_good_copy_does_not_delay_readers(self):
+        s = self.study
+        s.value("x", 1)
+        s.value("x", 2)
+        s.records.files.save_copy(2, s.records.last, s.records.db.serialize())
+        s.records.files.path(1).unlink()
+        with mock.patch("time.sleep", side_effect=AssertionError("waited")), praxic.open_study(self.root) as other:
+            self.assertEqual(other.read("x"), b"2")
+
+    def test_the_two_node_check_retries_its_own_link_reads(self):
+        from tests.two_nodes import Node
+
+        node = Node(self.root, 0, 1, True)
+        target = self.root / "links" / "0"
+        opening = Path.open
+        answers = [errno.ENOENT, errno.EIO, errno.ESTALE]
+
+        def briefly(path, *args, **kwargs):
+            if path == target and answers:
+                raise OSError(answers.pop(), "brief")
+            return opening(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", briefly):
+            node.links(5)
+        self.assertEqual(node.retries, 3)
+        self.assertGreater(node.waited, 0)

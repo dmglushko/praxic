@@ -559,6 +559,8 @@ Never delete or replace files in `.praxic/changes`, also not old ones, and keep 
 or move a study. Copy while nobody changes it. Try a new cluster first with
 `python3 -B -m tests.two_nodes` from a checkout of Praxic: once between two compute nodes, and once between a
 login node and a compute node. It needs an empty folder, submits nothing, and explains itself with `--help`.
+Each node reports how often the test retried its own reads and how long that took. The count excludes
+time waiting for another machine to send a message and retries inside Praxic.
 
 ## Hand over and combine
 

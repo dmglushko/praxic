@@ -158,7 +158,9 @@ What follows from this:
 - **Files are missing in a copy of the study.** Whoever opens a study lists all numbers. If one is missing after
   the full copy that we start from, nothing can be read. If it is before that, everything can be read, but
   no change is accepted. If we have a sound full copy of a change that is not there, the last changes are missing.
-- **A file is damaged.** Its checksum does not fit. `verify` reads all of them.
+- **A file looks damaged.** A short read can give a wrong checksum or even a wrong id.
+  Read the file up to three times before reporting damage. A complete change with a valid
+  checksum and another id is refused immediately. `verify` reads all changes.
 
 Saved, confirmed by the disk, and tidied up are three things. After the link the change
 is saved, and no later problem may say otherwise. If the disk does not confirm the

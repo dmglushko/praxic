@@ -66,7 +66,7 @@ from unittest import mock
 
 import praxic
 from praxic import machine
-from praxic.graph.changes import Changes
+from praxic.graph.changes import PATIENCE, Changes
 from praxic.store import digest
 from praxic.workflow import batches
 from tests.helpers import downgrade
@@ -77,19 +77,34 @@ REPEAT = "Nothing of this change was saved"
 SOURCE = Path(__file__).resolve().parents[1]
 # Pretends to be every Slurm command. A job is a process on the machine that submitted it.
 SLURM = """#!{python} -IS
-import os, subprocess, sys
+import os, subprocess, sys, time
 name, jobs, first = os.path.basename(sys.argv[0]), {jobs!r}, {first}
+def listing():
+    start, retries = time.monotonic(), 0
+    while True:
+        try:
+            names = os.listdir(jobs)
+            break
+        except OSError:
+            if time.monotonic() - start >= {patience}:
+                raise
+            retries += 1
+            time.sleep(0.02)
+    if retries:
+        with open(os.path.join(os.path.dirname(sys.argv[0]), "retries"), "a") as log:
+            print(retries, time.monotonic() - start, file=log)
+    return names
 if name == "scontrol":
     print("ClusterName = only-a-test")
 elif name == "sbatch":
-    number = first + sum(first <= int(job) < first + 10**6 for job in os.listdir(jobs))
+    number = first + sum(first <= int(job) < first + 10**6 for job in listing())
     os.mkdir(os.path.join(jobs, str(number)))
     done = os.path.join(jobs, str(number), "done")
     subprocess.Popen(["sh", "-c", 'sh "$0" > "$1/log" 2>&1; echo > "$1/done"', sys.argv[-1], os.path.dirname(done)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(number)
 elif name in ("squeue", "sacct"):
-    for job in os.listdir(jobs):
+    for job in listing():
         if os.path.exists(os.path.join(jobs, job, "done")) == (name == "sacct"):
             print(job + ("|job|COMPLETED" if name == "sacct" else " RUNNING"))
 else:
@@ -103,6 +118,7 @@ class Node:
     def __init__(self, directory, rank, of, simulate):
         self.directory, self.rank, self.of, self.simulate = directory, rank, of, simulate
         self.unclear, self.children = [], []
+        self.retries, self.waited, self.longest = 0, 0.0, 0.0
         self.locking = False  # whether lockf works between machines
         self.go = directory / "go"  # what pretended jobs wait for
 
@@ -116,7 +132,8 @@ class Node:
         for name, path in found.items():
             (tools / name).symlink_to(path)
         for name in COMMANDS:
-            (tools / name).write_text(SLURM.format(python=sys.executable, jobs=str(jobs), first=(self.rank + 1) * 10**6))
+            (tools / name).write_text(SLURM.format(python=sys.executable, jobs=str(jobs),
+                                                   first=(self.rank + 1) * 10**6, patience=PATIENCE))
             (tools / name).chmod(0o755)
         for name in [name for name in os.environ if name.startswith(("SLURM", "SBATCH", "SRUN", "SQUEUE", "SACCT"))]:
             del os.environ[name]  # Nothing here belongs to the job in which this runs.
@@ -131,6 +148,52 @@ class Node:
         with suppress(OSError):
             self.go.touch()
             self.tell("stopped")
+
+    def report_retries(self):
+        log = self.directory / f"tools-{self.rank}" / "retries"
+        if self.present(log):
+            for line in self.read(log).splitlines():
+                count, elapsed = line.split()
+                self.retries += int(count)
+                self.waited += float(elapsed)
+                self.longest = max(self.longest, float(elapsed))
+        print(f"Machine {self.rank} retried its own reads {self.retries} times, "
+              f"waited {self.waited:.4f} s in all, at most {self.longest:.4f} s for one read", flush=True)
+
+    def read(self, path, get=Path.read_text):
+        """Retry the test's own reads of files that should be visible. Never retry a Praxic call here."""
+        start = time.monotonic()
+        retried = False
+        try:
+            while True:
+                try:
+                    value = get(path)
+                    if value == "" or value == b"":
+                        raise OSError(f"{path} was empty")
+                    return value
+                except (OSError, ValueError):
+                    if time.monotonic() - start >= PATIENCE:
+                        raise
+                    retried = True
+                    self.retries += 1
+                    machine.look_again(path.parent)
+                    time.sleep(0.02)
+        finally:
+            if retried:
+                elapsed = time.monotonic() - start
+                self.waited += elapsed
+                self.longest = max(self.longest, elapsed)
+
+    def present(self, path):
+        # A signal may not have been sent yet. Ordinary waiting is not a read failure.
+        def exists(p):
+            try:
+                p.stat()
+                return True
+            except FileNotFoundError:
+                return False
+
+        return self.read(path, exists)
 
     def tries(self, check):
         """For a loop that has to come to its end."""
@@ -162,7 +225,7 @@ class Node:
                 self.tell(f"{name}-tries", number)
                 end = time.monotonic() + 30
                 paths = [self.directory / f"{name}-tries-{rank}" for rank in range(self.of)]
-                while not (there := all(path.exists() for path in paths)) and time.monotonic() < end:
+                while not (there := all(self.present(path) for path in paths)) and time.monotonic() < end:
                     machine.look_again(self.directory)
                     time.sleep(0.001)
                 if there and {self.hear(f"{name}-tries", rank) for rank in range(self.of)} == {number}:
@@ -189,15 +252,15 @@ class Node:
         path = self.directory / f"{what}-{rank}"
         deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline:
-            try:
-                return json.loads(path.read_bytes())
-            except FileNotFoundError:
-                machine.look_again(self.directory)
-                if (self.directory / f"stopped-{rank}").exists() and not path.exists():
+            if self.present(path) or self.present(self.directory / f"stopped-{rank}"):
+                try:
+                    return self.read(path, lambda p: json.loads(p.read_bytes()))
+                except FileNotFoundError:
+                    if not self.present(self.directory / f"stopped-{rank}"):
+                        raise
                     raise SystemExit(f"Machine {rank} stopped before it said {what}. See what it printed") from None
-                time.sleep(0.01)
-            except OSError:
-                time.sleep(0.01)
+            machine.look_again(self.directory)
+            time.sleep(0.01)
         raise SystemExit(f"Waited {WAIT} s for machine {rank} to say {what}. Is it running?")
 
     def together(self, what, value=None):
@@ -242,7 +305,7 @@ class Node:
         for number in range(rounds):
             if number % 5 == 0:
                 for name in range(number, number + 5):
-                    self.expect("links", not (folder / str(name)).exists(), f"{name} is there too early")
+                    self.expect("links", not self.present(folder / str(name)), f"{name} is there too early")
                 self.together(f"links-{number}")
             try:
                 os.link(mine, folder / str(number), follow_symlinks=False)
@@ -253,7 +316,7 @@ class Node:
         counts = [len(w) for w in everyone]
         self.expect("links", sum(counts) == rounds and len(set().union(*everyone)) == rounds,
                     f"{rounds} names, but the machines won {counts}")
-        self.expect("links", all((folder / str(n)).read_text() == str(rank) for rank, w in enumerate(everyone) for n in w),
+        self.expect("links", all(self.read(folder / str(n)) == str(rank) for rank, w in enumerate(everyone) for n in w),
                     "a name leads to the file of a machine that did not get it")
         if not min(counts):
             self.unclear.append(f"links: one machine won every name ({counts}), so this was no race. Use more --rounds")
@@ -268,7 +331,7 @@ class Node:
         self.together("folders-linked")
         for rank in range(self.of):
             paths = [self.directory / f"{name}-{rank}" / "file" for name in ("from", "to")]
-            files = [path.lstat() for path in paths]
+            files = [self.read(path, Path.lstat) for path in paths]
             self.expect("folders", all(stat.S_ISREG(f.st_mode) for f in files) and os.path.samestat(*files),
                         f"{paths[1]} is not another name of the same file")
         return "links between folders are real hard links"
@@ -279,7 +342,7 @@ class Node:
         if self.rank == 0:
             path.touch()
         self.together("locks-start")
-        with path.open("r+b") as file:
+        with self.read(path, lambda p: p.open("r+b")) as file:
             for name, lock in (("flock", fcntl.flock), ("lockf", fcntl.lockf)):
                 for turn in range(2):
                     if (self.rank == 0) == (turn == 0):
@@ -314,7 +377,8 @@ class Node:
             asked.append(name)
             self.tell(f"{name}-asked")
             end = time.monotonic() + 0.5
-            while time.monotonic() < end and not all((self.directory / f"{name}-asked-{r}").exists() for r in range(self.of)):
+            while time.monotonic() < end and not all(
+                    self.present(self.directory / f"{name}-asked-{r}") for r in range(self.of)):
                 machine.look_again(self.directory)
                 time.sleep(0.001)
             return add(files, *args)
@@ -448,7 +512,7 @@ class Node:
         else:
             study.names()
             for _ in self.tries("reader"):
-                if path.exists():
+                if self.present(path):
                     break
                 try:
                     data = study.read("read-me")
@@ -471,8 +535,9 @@ class Node:
             study.value("large-copy", "old " * (size // 4))
         self.together("open-start")
         key = study.digest_of(study.data("large-copy"))
-        with study.blobs.path(key).open("rb") as source:
-            start = source.read(100)
+        path = study.blobs.path(key)
+        with self.read(path, lambda p: p.open("rb")) as source:
+            start = self.read(path, lambda _: os.pread(source.fileno(), 100, 0))
             self.together("open-reading")
             if self.rank == 1:
                 study.value("large-copy", "new")
@@ -480,7 +545,8 @@ class Node:
                 self.expect("open", not study.blobs.has(key, sure=True), "the copy was not deleted")
             self.together("open-deleted")
             try:
-                data = start + source.read()
+                # Always read the original descriptor, even after a transient error.
+                data = start + self.read(path, lambda _: os.pread(source.fileno(), size, len(start)))
                 kept = digest(data) == key
                 self.expect("open", kept, f"{len(data)} other bytes instead of those of the deleted copy")
             except OSError as exc:
@@ -506,7 +572,7 @@ class Node:
             try:
                 with study.batches.lock():
                     # Opened anew after the claim, so the filesystem has to show the last content.
-                    value = int(counter.read_text())
+                    value = self.read(counter, lambda p: int(p.read_text()))
                     time.sleep(0.002)
                     with counter.open("w") as target:
                         target.write(str(value + 1))
@@ -516,7 +582,7 @@ class Node:
             except praxic.Error as exc:
                 self.expect("claim", "Busy" in str(exc) or REPEAT in str(exc), str(exc))
         waits = self.together("claim-done", busy)
-        total = int(counter.read_text())
+        total = self.read(counter, lambda p: int(p.read_text()))
         self.expect("claim", total == self.of * count, f"counted to {total}, not {self.of * count}")
         if not any(waits):
             self.unclear.append("claim: no machine ever had to wait for another one. Use more --rounds")
@@ -543,7 +609,7 @@ class Node:
             raced += bool(same)
             self.expect("run", study.read(f"logged-{n}") == b"%d\n" % n, "the result is not there after the run")
         counts = self.together("run-done", ran)
-        lines = sorted(map(int, log.read_text().split()))
+        lines = self.read(log, lambda p: sorted(map(int, p.read_text().split())) or "")
         self.expect("run", lines == list(range(count)), f"the commands ran {lines}")
         raced = self.raced("run", raced, count)
         for n in range(self.of):
@@ -562,7 +628,7 @@ class Node:
         if self.rank == 0:
             self.waiting(study, "submitted", range(count))
         self.together("submit-start")
-        before, mine, raced = len(os.listdir(self.directory / "jobs")), 0, 0
+        before, mine, raced = len(self.read(self.directory / "jobs", os.listdir)), 0, 0
         for n in range(count):
             self.together(f"submit-{n}")
             with self.at_once(f"submit-{n}", "INSERT INTO pool") as same:
@@ -573,7 +639,7 @@ class Node:
             raced += bool(same)
         mine = self.together("submit-done", mine)
         machine.look_again(self.directory / "jobs")
-        started = len(os.listdir(self.directory / "jobs")) - before
+        started = len(self.read(self.directory / "jobs", os.listdir)) - before
         self.expect("submit", sum(mine) == started == count, f"{count} times the same work, but {started} jobs, by {mine}")
         raced = self.raced("submit", raced, count)
         self.together("submit-counted")
@@ -762,10 +828,9 @@ def used_before(node):
     others = [rank for rank in range(node.of) if rank != node.rank]
     expected = {"jobs", *(f"{name}-{rank}" for name in ("chosen", ".chosen", "tools", "temporary", "ready", ".ready")
                           for rank in others)}
-    try:
-        return sorted(set(os.listdir(node.directory)) - (expected if node.rank else set()))
-    except FileNotFoundError:
+    if not node.present(node.directory):
         return []
+    return sorted(set(node.read(node.directory, os.listdir)) - (expected if node.rank else set()))
 
 
 def main():
@@ -808,6 +873,7 @@ def main():
     finally:
         signal.alarm(0)
         node.end()
+        node.report_retries()
         if node.rank == 0:
             print(f"Everything that this wrote is in {directory}. To delete it: rm -r {shlex.quote(str(directory))}", flush=True)
 
@@ -815,7 +881,7 @@ def main():
 def check_all(node, rounds):
     everyone = node.together("ready", {
         "host": platform.node(), "boot": machine.BOOT, "local": machine.local_disk(str(node.directory)),
-        "filesystem": filesystem(node.directory), "user": os.getuid(), "kernel": platform.release(),
+        "filesystem": node.read(node.directory, filesystem), "user": os.getuid(), "kernel": platform.release(),
         "python": platform.python_version(), "sqlite": sqlite3.sqlite_version})
     if node.rank == 0:
         for one in everyone:

@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 from .. import machine
 from ..graph.records import NeedsClaim, claimed, takeover
-from ..store import Error, Unclear
+from ..store import Error, Unclear, hash_file
 from . import engine, failures, slurm
 from .pools import Pool, poll, submitting
 from .state import State
@@ -271,11 +271,28 @@ class Batches:
 
     def _restore(self, path, name):
         """Publish the copy before removing its private name. Either step can be repeated."""
+        target = self.home / "blobs" / name
         with suppress(FileNotFoundError):
             try:
-                os.link(path, self.home / "blobs" / name)
+                os.link(path, target)
             except FileExistsError:
                 pass  # The same bytes have already come back.
+            except PermissionError:
+                # Linux can forbid linking another user's read-only file. Keep the
+                # private name until the complete copy has its public name again.
+                if path.parent == target.parent:
+                    os.replace(path, target)
+                    return
+                fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".new-")
+                try:
+                    with os.fdopen(fd, "wb") as out, path.open("rb") as source:
+                        shutil.copyfileobj(source, out)
+                        os.fchmod(out.fileno(), 0o444)
+                    if not name.startswith(".new-") and hash_file(temp) != name:
+                        raise Error(f"Cannot restore {path}. The copy has the wrong contents")
+                    os.replace(temp, target)
+                finally:
+                    Path(temp).unlink(missing_ok=True)
             path.unlink()
 
     def _bring_back(self, folder):
