@@ -11,6 +11,8 @@ operations, their outputs, and what a name stands for. After each import these m
 - Every current result has the contents that its declaration gives.
 - Everything that is still declared has all it names, and `status`, `verify` and `plan` work.
 - Every withdrawal that ended is in the report.
+- Tags made here stay as they are, and are named if their data go. Tags from there are as they are there,
+  apart from those taken off here. An import never changes what a tag here means or hides.
 
 The test reads the tables itself and keeps its own list of what was brought, so it shares no code with imports.
 """
@@ -100,10 +102,10 @@ class Side:
             port = f"{name}.n"
             for gone in outputs.values() if not old or old["outputs"] != outputs else ():
                 if s._find(gone):
-                    s.remove(gone, cascade=True)
+                    s.remove(gone, cascade=True, include_hidden=True)
                     self.forget_removed()
             if name not in s.records.ops and s._find(port):
-                s.remove(port, cascade=True)
+                s.remove(port, cascade=True, include_hidden=True)
             s.use(self.pre + self.rng.choice("TU"), name=name, outputs=outputs,
                   inputs={"a": self.name(), "n": self.rng.randrange(3)})
 
@@ -125,7 +127,7 @@ class Side:
             with s.edit():
                 for gone in set(op["outputs"].values()) - set(outputs.values()):
                     if s._find(gone):
-                        s.remove(gone, cascade=True)
+                        s.remove(gone, cascade=True, include_hidden=True)
                         self.forget_removed()
                 if s._find(inputs["n"]) is None:
                     inputs["n"] = 1
@@ -161,13 +163,28 @@ class Side:
             port = self.rng.choice([p for p in op["inputs"]])
             s.ignore(port, because=self.of("claim"), given={}, operation=op["name"])
 
+    def tag(self):
+        """Both sides use the same words. Here also those that an import brought."""
+        words = ["final", "old", *(self.pre + t for t in ("final", "old") if self.pre)]
+        self.study.tag(self.rng.choice(words), self.name(), hide=self.rng.choice([None, True, False]),
+                       about=self.rng.choice([None, self.who]))
+
+    def untag(self):
+        tags = self.study.records.tags
+        if tags:
+            tag = self.rng.choice(sorted(tags))
+            if self.rng.random() < 0.2:
+                self.study.remove_tag(tag)
+            else:
+                self.study.untag(tag, *[n for n in self.study.names() if self.rng.random() < 0.5] or [self.name()])
+
     def run(self):
         s = self.study
         if made := [d for op in s.operations("execute") for d in op["outputs"].values()]:
             s.run(self.rng.choice(made), fresh=self.rng.random() < 0.3)
 
     def remove(self):
-        self.study.remove(self.name(), cascade=True)
+        self.study.remove(self.name(), cascade=True, include_hidden=True)
 
     def local(self):
         """Something of one's own that rests on imported data."""
@@ -180,7 +197,8 @@ class Side:
     def work(self, history, step=None):
         steps = [self.value, self.file, self.claim, self.claim, self.judge, self.judge, self.confirm, self.take_judgment_back,
                  self.withdraw, self.withdraw, self.restore, self.restore, self.use, self.use, self.template, self.rule, self.rule, self.run, self.run,
-                 self.remove, self.point_to_result, self.judge_result, self.rename_output, self.rule_on_judgment]
+                 self.remove, self.point_to_result, self.judge_result, self.rename_output, self.rule_on_judgment,
+                 self.tag, self.tag, self.untag]
         step = step or self.rng.choice(steps + [self.local] * bool(self.pre))
         withdrawn = dict(self.withdrawn)
         try:
@@ -192,6 +210,14 @@ class Side:
 
     def forget_removed(self):
         self.withdrawn = {n: r for n, r in self.withdrawn.items() if self.study._find(n)}
+
+
+def tag_tables(study):
+    """({tag: (hidden, about)}, {(data, tag): sources}), straight from the database"""
+    db, found = study.records.db, {}
+    for r in db.execute("SELECT * FROM tagged"):
+        found.setdefault((r["data"], r["tag"]), set()).add(r["source"])
+    return {r["name"]: (r["hidden"], r["about"]) for r in db.execute("SELECT * FROM tag")}, found
 
 
 def tables(study, pre=""):
@@ -254,7 +280,7 @@ class BothSides(unittest.TestCase):
         for name in NAMES[:4]:
             there.study.value(name, 0)
         there.study.claim("n4", "Statement 0")
-        self.brought, self.parts = {}, []
+        self.brought, self.parts, self.brought_tags = {}, [], {}
         if self.rng.random() < 0.5:
             for name, port in (("A", "n0"), ("B", "n1")):
                 there.study.use("T", name=name, inputs={"a": port, "n": 1}, outputs={p: f"{name}.{p}" for p in ("o", "side")})
@@ -292,6 +318,7 @@ class BothSides(unittest.TestCase):
         theirs = tables(part, "b/")
         for _ in range(40):
             before, files = self.everything()
+            tags = tag_tables(self.here.study)
             try:
                 report = self.here.study.import_study(part.root, "b")
             except Error as exc:
@@ -302,12 +329,14 @@ class BothSides(unittest.TestCase):
                 self.give_way(str(exc))
             else:
                 self.imports += 1
-                return self.compare(before[0], theirs, tables(self.here.study), report)
+                after = tables(self.here.study)
+                self.compare(before[0], theirs, after, report)
+                return self.tags(tags, tag_tables(part), tag_tables(self.here.study), before[0], theirs, after, report)
         self.fail(f"No way out: {self.history}")
 
     def everything(self):
         study = self.here.study
-        rows = [tuple(r) for t in ("operation", "rule", "failure", "imported") for r in study.records.db.execute(f"SELECT * FROM {t}")]
+        rows = [tuple(r) for t in ("operation", "rule", "failure", "imported", "tag", "tagged") for r in study.records.db.execute(f"SELECT * FROM {t}")]
         return (tables(study), rows), {p.name: p.read_bytes() for d in ("blobs", "logs") for p in (study.home / d).glob("*")}
 
     def give_way(self, message):
@@ -331,11 +360,11 @@ class BothSides(unittest.TestCase):
             if name in study.templates():
                 for op in study.operations("execute"):
                     if op["does"] == f"template {name}" and op["name"] in study.records.ops:
-                        study.remove(op["name"], cascade=True)
+                        study.remove(op["name"], cascade=True, include_hidden=True)
                 if name in study.templates():
                     study.remove_template(name)
             elif study._find(name) or name in study.records.ops:
-                study.remove(name, cascade=True)
+                study.remove(name, cascade=True, include_hidden=True)
         self.here.forget_removed()
 
     def compare(self, before, theirs, after, report):
@@ -412,6 +441,30 @@ class BothSides(unittest.TestCase):
                 look()
             except Exception as exc:
                 self.fail((look.__name__, repr(exc), self.history))
+
+    def tags(self, before, there, now, rows, theirs, after, report):
+        (meant, had), (_, on_there), (means, has), kept = before, there, now, set(report["kept_tags"])
+        for tag, (hidden, about) in meant.items():
+            self.assertEqual(means[tag][0], hidden, (tag, self.history))
+            self.assertTrue(means[tag][1] == about or not about, (tag, self.history))
+        for (name, tag), sources in had.items():
+            if "" in sources:
+                self.assertTrue("" in has.get((name, tag), ()) if name in after else tag in report["lost_tags"][name],
+                                (name, tag, self.history))
+        wanted = {("b/" + name, "b/" + tag) for name, tag in on_there}
+        for key in wanted | {key for key, sources in has.items() if "b" in sources}:
+            name, tag = key
+            if name not in after:
+                continue
+            if name not in theirs:
+                expected = "b" in had.get(key, ())
+            else:
+                taken_off = name in rows and key in self.brought_tags.get(name, ()) and "b" not in had.get(key, ())
+                expected = key in wanted and not taken_off
+                if key in wanted and key not in has:
+                    self.assertIn(tag, kept, self.history)
+            self.assertEqual("b" in has.get(key, ()), expected, (key, self.history))
+        self.brought_tags |= {name: {key for key in wanted if key[0] == name} for name in theirs}
 
     def result(self, name, was, now, new, base, report):
         """A run that was made here goes only if a newer one takes its place, and then the report says so."""
