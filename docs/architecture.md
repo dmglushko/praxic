@@ -124,7 +124,8 @@ a pool. New work and redirects both search it, so that nothing waits for somethi
 ### Files of a pool
 
 The manifest stores a batch format, separate from the study format. Raise it
-with any new setting, so that a worker which would ignore the setting stops.
+with any new setting, so that a worker which would ignore the setting stops. Loading checks the
+commands and each wait, so a damaged manifest only holds up its own pool.
 
 A pool's `entries/1`, `entries/2` and so on are write-once hard links.
 Each links the manifest of `additions/POOL.N`, a departure naming one
@@ -213,7 +214,8 @@ Clients keep what they know about the pools in `study.db`, see `workflow/state.p
 On the submitting host, a file lock in the study covers changes to the set of
 batches. Create the folder of a pool first, then its rows, and only then start a
 worker or call Slurm. A folder without rows is harmless. It is only a pool again
-if someone names it in `collect`. The rows go away once the report is
+if someone names it in `collect`. If anything fails before the first call of
+`sbatch` or the first local worker, the client takes back the rows and the folder. The rows go away once the report is
 archived and all its problems were delivered. A collector
 interrupted between the archive rename and that change leaves a named archive, which
 the next client recognizes. If a folder is missing without an archive, only the

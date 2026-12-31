@@ -35,6 +35,17 @@ def is_wait(name):
     return bool(name) and name.startswith("data ")
 
 
+def check(awaits, tasks):
+    """Raise unless a manifest says for each wait of its commands which output of which batch it needs."""
+    for name, at in awaits.items():
+        places = [at[key] for key in ("pool", "batch", "operation", "task", "output")]
+        if not is_wait(name) or not all(isinstance(place, str) for place in places):
+            raise ValueError(f"invalid wait {name!r}")
+    for task in tasks.values():
+        if lost := {parent for parent in engine._parents(task) if is_wait(parent)} - awaits.keys():
+            raise ValueError(f"unknown wait {min(lost)!r}")
+
+
 class Makers:
     """What gives each data item now, as the graph and the reservations say."""
 

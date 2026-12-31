@@ -195,10 +195,14 @@ def _manifest(batch, manifest):
     if manifest.get("format") != BATCH_FORMAT:
         raise BatchFormatError(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
-    if not isinstance(manifest["awaits"], dict):
-        raise Error(f"Invalid waits in the manifest of {Path(batch).name}")
-    tasks = manifest.pop("commands")
-    return {**manifest, "tasks": {t["name"]: t for t in tasks}}
+    from . import supplies
+
+    try:
+        tasks = {t["name"]: t for t in manifest.pop("commands")}
+        supplies.check(manifest["awaits"], tasks)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Error(f"Invalid manifest for {Path(batch).name}: {exc!r}") from None
+    return {**manifest, "tasks": tasks}
 
 
 def _result(path, task, reusable):

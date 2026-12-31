@@ -782,7 +782,8 @@ class Study(Graph):
             if op["name"] in held:
                 asked[op["name"]] = {"recipe": recipe, "inputs": counted, "ignored": sorted(ignored),
                                      "wanted": wanted, "fresh": op["name"] in plan["fresh"],
-                                     "data": op["inputs"], "makers": makers}
+                                     "data": op["inputs"], "makers": makers,
+                                     "sources": {k: links.maker(k) and links.maker(k)["name"] for k in op["inputs"].values()}}
                 continue
             makes.update(dict.fromkeys(op["outputs"].values(), op["name"]))
             if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
@@ -997,9 +998,10 @@ class Study(Graph):
         self.records.require_current()
         folder = options.pop("folder", None) or engine.new_pool(self.home)
         self.batches.require_startable(folder.name, commands)
-        batch = self._write_batch(commands, partition, folder=folder, **options)
-        self.batches.register(batch, commands.order, owner=engine.load(batch).get("owner"))
-        self._pass_on(report, batch.name, commands)
+        with self.batches.unstarted(folder):
+            batch = self._write_batch(commands, partition, folder=folder, **options)
+            self.batches.register(batch, commands.order, owner=engine.load(batch).get("owner"))
+            self._pass_on(report, batch.name, commands)
         return batch
 
     def _write_batch(self, commands, partition, **options):
@@ -1068,9 +1070,10 @@ class Study(Graph):
                 after, condition = self._condition(batch, commands, profiles)
                 slots, capacities = slurm.requests(
                     batch, commands.tasks, profiles=profiles, automatic=workers is None, after=condition)
-                self._new_pool(report, commands, partition, idle_seconds=idle_seconds,
-                               folder=batch, capacities=capacities, after=after)
-                submit = submitting.enter_context(self.batches.submission(batch, self._import))
+                with self.batches.unstarted(batch):
+                    self._new_pool(report, commands, partition, idle_seconds=idle_seconds,
+                                   folder=batch, capacities=capacities, after=after)
+                    submit = submitting.enter_context(self.batches.submission(batch, self._import))
             ids = submit(slots)
         return {**report, "batch": batch.name, "pool": batch.name,
                 "operations": commands.order, "jobs": ids}

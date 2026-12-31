@@ -1,6 +1,7 @@
 """Waits over several pools and commands: longer repeats, jobs that hold each other back, and what a client says."""
 
 import json
+from pathlib import Path
 from unittest import mock
 
 from praxic import Error, cli
@@ -197,15 +198,43 @@ class Chains(Base):
         b = s.submit("solve")["pool"]
         path = s.home / "batches" / b / "manifest.json"
         manifest = json.loads(path.read_bytes())
-        for number, changes in enumerate(({"format": engine.BATCH_FORMAT - 1}, {})):
+        at = manifest["awaits"]["data mesh"]
+        for number, changes in enumerate((
+                {"format": engine.BATCH_FORMAT - 1, "awaits": ["make-mesh"]}, {"awaits": ["make-mesh"]},
+                {"awaits": {"data mesh": None}}, {"awaits": {"data mesh": [at]}}, {"awaits": {"make-mesh": at}},
+                {"awaits": {"data mesh": {**at, "output": None}}}, {"awaits": {}}, {"commands": None}, {"commands": [5]})):
             path.unlink()
-            path.write_text(json.dumps({**manifest, "awaits": ["make-mesh"], **changes}))
+            path.write_text(json.dumps({**manifest, **changes}))
             with self.subTest(changes):
-                self.side(f"side{number}")
-                s.status()
-                self.assertIn(b, str(s.submit(f"side{number}")["warnings"]))
+                for name in ("side", "local"):
+                    s.use("mesh", name=f"make-{name}{number}", inputs={"n": 10 * number + len(name)},
+                          outputs={"o": f"{name}{number}"})
+                self.assertIn(b, s.status()["unreadable"])
+                report = s.submit(f"side{number}")
+                self.assertTrue(report["jobs"])
+                self.assertIn(b, str(report["warnings"]))
+                self.assertEqual(s.run(f"local{number}")["ran"], [f"make-local{number}"])
                 with self.assertRaisesRegex(Error, b):
                     s.collect()
+
+    def test_an_error_before_the_first_request_keeps_nothing_reserved(self):
+        """Whatever goes wrong after the work was registered, but before anybody could start it."""
+        s = self.study
+        self.broken_mesh()
+        a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
+        self.failed(a)
+        for owner, name in ((Batches, "redirect"), (Batches, "fed"), (Batches, "early"), (Batches, "submission"),
+                            (engine, "load"), (Path, "write_text")):
+            for error in (RuntimeError, KeyboardInterrupt, Error):
+                for start in (s.submit, s.run):
+                    if start == s.run and name in ("submission", "write_text"):
+                        continue
+                    with self.subTest(name, error=error, start=start), mock.patch.object(owner, name, side_effect=error("odd")):
+                        with self.assertRaises(error):
+                            start("mesh")
+                    self.assertEqual(s.batches.holding({"make-mesh"}), {})
+                    self.assertEqual(s.batches.state.owners().keys(), {b})
+        self.assertEqual(s.submit("mesh")["operations"], ["make-mesh"])
 
     def test_the_shape_of_the_waits_has_its_own_format(self):
         self.assertEqual(engine.BATCH_FORMAT, 10)
@@ -301,6 +330,39 @@ class Chains(Base):
         b = s.submit("side", idle_seconds=60)["pool"]
         added = s.add(b, "c1", "c2")["batch"]
         self.assertEqual((s.add(b, "c1", "c2")["batch"], s.add(b, "c2")["batch"]), (added, added))
+
+    def test_a_failed_repeat_that_a_value_replaces_is_not_lost(self):
+        s = self.study
+        s.run("mesh")
+        self.broken_mesh()
+        a = s.submit("mesh", fresh=True)["pool"]
+        b = s.submit("mesh", "solve", fresh=True)["pool"]
+        self.work(a)
+        self.gone("1")
+        s.collect(a)
+        s.remove("mesh", cascade=True)
+        s.value("mesh", "by hand")
+        self.upper("mesh", "solve")
+        self.upper("solve", "plot")
+        self.assertEqual(s.submit("plot", dry_run=True)["awaits"], {"make-solve": b})
+        self.assertEqual(s.submit("plot")["awaits"], {"make-solve": b})
+        self.assertIn("digest", self.log(b).at["data mesh"])
+
+    def test_a_failed_repeat_that_another_operation_makes_again_is_not_lost(self):
+        s = self.study
+        s.run("mesh")
+        a = s.submit("mesh", fresh=True)["pool"]
+        b = s.submit("mesh", "solve", fresh=True)["pool"]
+        self.cancelled(a, "1")
+        s.collect(a)
+        s.remove("mesh", cascade=True)
+        s.use("mesh", name="better-mesh", inputs={"n": 7}, outputs={"o": "mesh"})
+        self.upper("mesh", "solve")
+        self.upper("solve", "plot")
+        with mock.patch.object(Batches, "redirect"):  # That client died.
+            c = s.submit("mesh")["pool"]
+        self.assertEqual(s.submit("plot")["awaits"], {"make-solve": b})
+        self.assertEqual(self.log(b).at["data mesh"]["batch"], c)
 
     def test_a_value_ends_the_wait_for_a_repeat(self):
         s = self.study

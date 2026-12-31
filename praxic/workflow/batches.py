@@ -217,7 +217,7 @@ class Batches:
                 if not (self.history / batch.name / "report.json").is_file():
                     unreadable[batch.name] = (f"Missing pool file: {exc}. Retry when visible"
                                               if batch.exists() else _missing_pool(batch))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except supplies._UNREADABLE as exc:
                 unreadable[batch.name] = str(exc)
                 if isinstance(exc, engine.BatchFormatError):
                     incompatible.append(batch.name)
@@ -341,27 +341,27 @@ class Batches:
             if batch not in checked:
                 folder, manifest = self._part(at["pool"], batch)
                 checked[batch] = manifest, _check_publications(self.path(at["pool"]), folder, manifest)
-                lost |= self._lost_repeats(batch, folder, manifest, commands.makes)
+                lost |= self._lost_repeats(batch, folder, manifest)
             if not _same_request(asked[name], name, batch, *checked[batch], makers, new, wanted):
                 raise Error(f"Batch {batch} works on a different recipe, input or request for {name}. "
                             f"Wait for it to finish, then run praxic collect {at['pool']} and try again, or cancel it")
             for parent in engine._parents(checked[batch][0]["tasks"][at["task"]]):
-                if why := lost.get((batch, parent)):
-                    raise Error(f"{name} in batch {batch} waits for a repeat that will not come. {why.rstrip('.')}. "
+                data, answer = supplies.data_of(parent), lost.get((batch, parent))
+                # The wait goes on if this work makes the data, somebody set it by hand or another batch makes it now.
+                if (answer and data not in commands.makes and (maker := asked[name]["sources"].get(data))
+                        and self.holding({maker}).get(maker, (0, at["batch"]))[1] in (at["batch"], answer.get("batch"))):
+                    raise Error(f"{name} in batch {batch} waits for a repeat that will not come. "
+                                f"{answer['error'].rstrip('.')}. "
                                 f"Cancel {at['pool']} or let it give up, collect it, then try again")
         return makers
 
-    def _lost_repeats(self, batch, folder, manifest, makes):
-        """{(batch, wait): why it gets nothing}, for those of a repeat, which no earlier value can replace."""
+    def _lost_repeats(self, batch, folder, manifest):
+        """{(batch, wait): its end}, for those of a repeat that did not come. No earlier result can replace it."""
         if not any(at.get("fresh") for at in manifest["awaits"].values()):
             return {}
         log = supplies.Log(folder, manifest).read()
-        lost = {name: answer for name, answer in supplies.Suppliers(self.home).judge(log).items()
+        return {(batch, name): answer for name, answer in supplies.Suppliers(self.home).judge(log).items()
                 if answer["status"] in engine.DEAD and answer.get("fresh")}
-        held = self.holding({answer["operation"] for answer in lost.values()})
-        return {(batch, name): answer["error"] for name, answer in lost.items()
-                if supplies.data_of(name) not in makes
-                and held.get(answer["operation"], (None, answer.get("batch")))[1] == answer.get("batch")}
 
     # Wait for other batches -------------------------------------------------
 
@@ -612,6 +612,17 @@ class Batches:
             raise Error(f"Pool {pool.name} closed during add. Use praxic submit for new work") from None
         self.state.admitted(folder.name)
 
+    @contextmanager
+    def unstarted(self, pool):
+        """Set up a new pool. If anything goes wrong, nobody can have started it, so leave nothing reserved."""
+        try:
+            yield
+        except BaseException:
+            self.state.drop_pool(pool.name)
+            if pool.exists():
+                self._discard(pool)
+            raise
+
     def _withdraw(self, folder):
         """The workers never got this batch."""
         self.state.drop_batch(folder.name)
@@ -625,7 +636,13 @@ class Batches:
         known = []
         try:
             yield lambda slots: slurm.submit(batch, slots, known, self.state)
-        except Error as exc:
+        except BaseException as exc:
+            record = self.state.active().get(batch.name)
+            if record and not known and not record.request:  # we never called sbatch
+                with self.lock(wait=True), self.unstarted(batch):
+                    raise
+            if not isinstance(exc, Error):
+                raise
             if known:
                 raise Error(f"{exc}. Already submitted {', '.join(known)}. "
                             f"Run praxic collect {batch.name}") from None
@@ -892,7 +909,7 @@ class Batches:
             raise Error(f"No active pool {pool.name!r}. See praxic collect {pool.name}")
         try:
             return _parts(pool, given)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except supplies._UNREADABLE as exc:
             self._issues[pool] = (f"Pool {pool.name} needs attention: {exc}. {_restore(pool)}"
                                   if pool.exists() else _missing_pool(pool))
         raise Error(self._issues[pool])
