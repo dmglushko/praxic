@@ -63,12 +63,19 @@ network filesystems. They never open the database.
 
 ### Waiting for another batch
 
-`Study._tasks` leaves out operations that another batch holds. `Batches.join`
-checks that their recipe, inputs and parents there are what the graph asks for now, and
-puts those whose outputs are needed under `awaits` in the new manifest. To the
-commands of a batch, an awaited operation looks like one of its own.
+A wait is for one data item, not for an operation. `Study._tasks` leaves out operations that another
+batch holds. Where a command needs their data, its input refers to a wait such as `data mesh`, which no
+operation can be called. The manifest lists the waits under `awaits` with the pool, batch, command and
+output that make the data now. `workflow/supplies.py` answers all questions about them:
 
-`workflow/supplies.py` is the only place that decides what becomes of a wait.
+- `Makers` says what gives a data item now: a value, the output of a command in some batch, or nothing.
+- `Log` says where each wait looks and what it finally got.
+- `Suppliers` says whether a command elsewhere has a result, can still get one, or never will.
+
+`Batches` only supplies what the graph and the database say. New waits, redirects and the check
+that a batch does what is asked for now all use `Makers`. An input is the same if it has the same
+bytes, or if it is the same output of the same command. New work is also refused if it needs something that
+`Suppliers` says will not come, or that a cancelled pool has not finished.
 
 **The log.** `supplies/1`, `2` and so on are write-once files in one order. Each
 says for some waits either where to look from now on or what the batch finally
@@ -79,24 +86,32 @@ can never be held against its correction, not even if a client's cached
 listing hides that correction. The final collection probes for the next number as it does
 for results. An earlier poll leaves out a result while the entry that it depends on is not visible.
 
-**The judge.** `Suppliers` answers for one command elsewhere: it has a result, it can still get
-one, or it never will. The last is so if its pool ended, or if no worker that
-is left there can run it or something it needs. The question is not whether the whole
-pool ended, because that pool can go on for work that waits for us. A worker reads the
-files of the other pool twice a second and looks at its workers every five seconds. If a job
-gives no sign of life there, it asks Slurm at once, then after 5, 10, 20 and 40 seconds and
+**The judge.** `Suppliers` decides about each command, not about the whole
+pool, because a pool can go on for work that waits for us. A command will never get a result if
+its pool ended, or if no worker that is left there can run it or something it needs. A worker reads the
+files of the other pool twice a second and looks at its workers every five seconds. One that signed off
+is done, whatever Slurm says and even if Slurm does not answer. If a job
+gives no sign of life, the worker asks Slurm at once, then after 5, 10, 20 and 40 seconds and
 later once per lease. One question covers all silent pools, and one entry gives up all inputs that
-are lost. Before that, an exclusive probe makes sure that there is no result.
-`status` uses the same judge without asking Slurm or writing anything.
+are lost. Before a worker gives up, an exclusive probe always makes sure that the result which shows the loss
+is really missing, also in an archive. If the probe finds a file, the worker reads it by name, since its
+listing may stay old for a while. Clients use the same judge without asking Slurm or probing,
+because they only show or refuse something and never write a final word.
 
-**Redirects.** At the end of any batch change, also one that was refused, a client compares
-each open wait with the graph. A wait is for data. If the graph has a fitting value, the
-wait gets it. Otherwise it follows the operation that makes the data now to the batch that holds
-it, also if its output has another port name there. This is derived from the present state, so
-the next client makes up for one that died. The recorded run has the value that was used,
-so the graph decides whether the result is current. Collection
+**Redirects.** After each new batch, and at the end of any other batch change, also one that was refused,
+a client compares each open wait with the graph. If the graph has a fitting value, the
+wait gets it. Otherwise it follows the data to the batch that makes it now, also if the operation has another
+name or port there or was split. Two things limit this. Work that was submitted together with a repeat
+carries `fresh` in its waits. Those never take a value that was there before, so if the repeat fails, the work
+does too. And a wait never moves to a command that itself waits for it. If a worker adds an entry at the same time,
+the client reads it and tries again. All this is derived from the present state, so the next client makes up for
+one that died. `feeds` in a report comes from the logs afterwards: it lists held work that now
+leads to the new batch. Work that should but does not is in `unreached`.
+
+The recorded run has the value that was used, so the graph decides whether the result is current. Collection
 imports what a batch used before the batch itself, including outputs that
-the other batch was not asked for. It releases nothing in the other pool.
+the other batch was not asked for. The result of that supplier must exist, so if a listing hides it, the collector
+probes for it. It releases nothing in the other pool.
 
 The manifest of a Slurm pool says under `after` whether its jobs wait for the end or only for
 the start of other pools. Before new work is registered, a search through these and all open waits
@@ -268,8 +283,8 @@ work. Only known available capacity accepts additions. Status reads files
 only. Collection checks the queue before it can archive all slots together.
 
 The database remembers terminal Slurm states, because Slurm forgets old jobs.
-Waiting workers check the scheduler after three leases, at most once
-per lease with a five-second timeout per call.
+Waiting workers ask the scheduler as described under
+[Waiting for another batch](#waiting-for-another-batch), with a five-second timeout per call.
 Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,

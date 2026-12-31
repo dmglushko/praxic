@@ -157,7 +157,7 @@ class Waits(Base):
 
         with mock.patch.object(engine, "_publish", slow):
             supplies.settle(log, self.suppliers())
-        self.assertEqual((log.made, log.at["make-mesh"]["batch"]), ({}, again[0]))
+        self.assertEqual((log.made, log.at["data mesh"]["batch"]), ({}, again[0]))
         self.work(again[0])
         self.work(b)
         self.gone("2", "3", state="COMPLETED")
@@ -172,10 +172,10 @@ class Waits(Base):
         stale = StaleListing(self, lambda path: path.parent.name == "supplies")
         log = self.log(b)
         supplies.settle(log, self.suppliers())
-        self.assertEqual((log.made, log.at["make-mesh"]["batch"]), ({}, a))
+        self.assertEqual((log.made, log.at["data mesh"]["batch"]), ({}, a))
         stale.hidden = False
         supplies.settle(log, self.suppliers())
-        self.assertEqual((log.made, log.at["make-mesh"]["batch"]), ({}, c))
+        self.assertEqual((log.made, log.at["data mesh"]["batch"]), ({}, c))
 
     def test_a_damaged_result_of_a_pool_that_goes_on_is_given_up_after_a_lease(self):
         s = self.study
@@ -185,7 +185,7 @@ class Waits(Base):
         with mock.patch.object(time, "monotonic", return_value=1000) as clock:
             self.assertEqual(suppliers.judge(log), {})
             clock.return_value += engine.LEASE + 1
-            self.assertIn("Damaged", suppliers.judge(log)["make-mesh"]["error"])
+            self.assertIn("Damaged", suppliers.judge(log)["data mesh"]["error"])
 
     def test_slurm_is_asked_at_once_and_then_ever_less_often(self):
         s = self.study
@@ -229,7 +229,7 @@ class Waits(Base):
         s.value("size", 1)
         with self.assertRaisesRegex(Error, "still working on|different recipe"):
             s.submit("solve")
-        self.assertIn("outputs", self.log(b).at["make-mesh"])
+        self.assertIn("digest", self.log(b).at["data mesh"])
         self.cancelled(a, "1")
         self.soon(b)
         self.gone("2", state="COMPLETED")
@@ -371,6 +371,18 @@ class OneSlurmPool(SlurmCase):
         s.close_pool(pool)
         self.assertTrue(self.finish(pool)["succeeded"])
         self.assertEqual((s.read("both"), s.show("both")["state"]), (b"0\n9\n", "current"))
+
+    def test_the_child_runs_after_an_unrelated_case_was_corrected(self):
+        s, pool = self.study, self.pool
+        self.upper("o0", "single")
+        child = s.add(pool, "single")["batch"]
+        s.value("w1.n", 9)
+        other = s.add(pool, "o1")["batch"]
+        self.wait_for(lambda: self.part(other)["ran"])
+        self.assertEqual(self.part(child)["unfinished"], ["make-single"])
+        self.gate.touch()
+        self.wait_for(lambda: self.part(child)["ran"])
+        self.assertEqual((s.read("single"), s.show("single")["state"]), (b"0\n", "current"))
 
     def test_a_parent_fails_and_is_corrected_while_another_runs(self):
         s, pool = self.study, self.pool

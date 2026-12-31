@@ -1,10 +1,11 @@
-"""What a batch gets from operations that another batch computes.
+"""What a batch gets from others that still compute it.
 
-Each question has one answer here, for workers and clients alike:
+A wait is for one data item. Each question about it has one answer here, for workers and clients alike:
 
-- ``Log`` says where every wait of a batch looks now, and what it finally got.
-- ``Suppliers`` says whether an operation elsewhere has a result, can still get one, or never will.
-- ``settle`` is how a worker turns such an answer into a final entry of the log.
+- ``Makers`` says what gives a data item now: a value, a command of some batch, or nothing.
+- ``Log`` says where every wait of a batch looks, and what it finally got.
+- ``Suppliers`` says whether a command elsewhere has a result, can still get one, or never will.
+- ``settle`` is how a worker turns that into a final entry of the log.
 """
 
 import json
@@ -21,6 +22,61 @@ _UNREADABLE = (Error, OSError, ValueError, KeyError, TypeError, AttributeError)
 _NEVER = float("-inf")
 
 
+def wait(data):
+    """The name under which the commands of a batch refer to data from elsewhere. No operation can have it."""
+    return f"data {data}"
+
+
+def data_of(wait):
+    return wait.removeprefix("data ")
+
+
+class Makers:
+    """What gives each data item now, as the graph and the reservations say."""
+
+    def __init__(self, held, part):
+        """``held`` is {operation: (pool, batch)}. ``part`` gets the manifest of a batch."""
+        self.held, self.part = held, part
+
+    def command(self, operation):
+        """Twins share the command of another operation."""
+        pool, batch = self.held[operation]
+        twin = self.part(pool, batch)["twins"].get(operation, {})
+        return {"pool": pool, "batch": batch, "operation": operation, "task": twin.get("of", operation)}
+
+    def place(self, operation, port):
+        """The output of a command, or None if no batch is making it."""
+        if operation in self.held:
+            at = self.command(operation)
+            if port in self.part(at["pool"], at["batch"])["tasks"][at["task"]]["outputs"]:
+                return {**at, "output": port}
+        return None
+
+    def better(self, at, now, answer, *, circular, gone):
+        """Where a wait that looks ``at`` one place should look, or None if that is right already.
+
+        ``now`` is the (digest, operation, port) that the graph has for its data, if any, and ``answer`` what is
+        certain about the present place. ``circular`` says whether a place itself waits for this, and ``gone``
+        whether there is no such pool any more.
+        """
+        keep = {"fresh": True} if at.get("fresh") else {}
+        if now:
+            digest, operation, port = now
+            # A value that is there comes first. A repeat may fail, and nobody should
+            # wait for it, except work that was asked for together with that repeat.
+            if digest and digest in (at.get("digest"), (answer or {}).get("digest")):
+                return None
+            if digest and not keep:
+                return {"operation": operation or at["operation"], "digest": digest}
+            place = self.place(operation, port)
+            if place and not circular(place):
+                return None if at == {**place, **keep} else {**place, **keep}
+        if answer is None and gone(at):
+            return {**keep, "operation": at["operation"], "error":
+                    f"The files of batch {at['batch']} are gone, and it had not finished {at['operation']}"}
+        return None
+
+
 class Log:
     """One ordered list of write-once files, ``supplies/1``, ``2`` and so on.
 
@@ -32,15 +88,13 @@ class Log:
 
     def __init__(self, folder, manifest):
         self.folder = Path(folder) / "supplies"
-        self.ports = {entry["name"]: entry["ports"] for entry in manifest["awaits"]}  # {name: {port: data}}
-        self.at = {entry["name"]: {"operation": entry["name"], **{k: entry[k] for k in ("pool", "batch", "task")}}
-                   for entry in manifest["awaits"]}
+        self.at = dict(manifest["awaits"])  # {wait: an operation with a place, a digest, or why it has neither}
         self.made = {}
         self.turn = 1  # the number of the next entry
 
     @property
     def open(self):
-        return [name for name in self.at if name not in self.made]
+        return {name: at for name, at in self.at.items() if name not in self.made}
 
     def read(self):
         while self.open:
@@ -52,20 +106,22 @@ class Log:
                 self._take(json.loads(entry))
             except (ValueError, KeyError, TypeError, AttributeError):
                 error = f"Damaged supplies/{self.turn}"
-                self.made.update({name: {"status": "unfinished", "error": error} for name in self.open})
+                self.made.update({name: _nothing(at, "unfinished", error) for name, at in self.open.items()})
             self.turn += 1
         return self
 
     def _take(self, entry):
         for name, said in entry.items():
-            outputs = said.get("outputs")
-            if outputs is not None and not (outputs.keys() == self.ports[name].keys() and all(
-                    re.fullmatch("[0-9a-f]{64}", d) for d in outputs.values())):
-                raise ValueError("invalid outputs")
-            if "status" not in said:
-                if outputs is None and "lost" not in said:
-                    said["pool"], said["batch"], said["operation"], said["task"]
-            elif outputs is None and (said["status"] not in engine.DEAD or not isinstance(said["error"], str)):
+            self.at[name], said["operation"]
+            if said.get("status", "supplied") == "supplied":
+                if "digest" in said:
+                    if not re.fullmatch("[0-9a-f]{64}", said["digest"]):
+                        raise ValueError("invalid digest")
+                elif "status" in said:
+                    raise ValueError("no digest")
+                elif "error" not in said:
+                    said["pool"], said["batch"], said["task"], said["output"]
+            elif said["status"] not in engine.DEAD or not isinstance(said["error"], str):
                 raise ValueError("invalid outcome")
         for name, said in entry.items():
             if name not in self.made:
@@ -108,6 +164,7 @@ class Source:
         self.archived = False
         self.known = {}  # {command: its result, or what blocked it}
         self.damaged = {}  # {command: since when we see a result that nobody can read}
+        self.published = set()  # commands with a result that our listing may still hide
 
     def visible(self):
         for place in ("batches", "history"):
@@ -136,7 +193,8 @@ class Source:
             if name in self.known or name in unfinished:
                 continue
             if name in self.index:
-                if str(self.index[name]) in listed and (result := self._result(name, final)):
+                there = name in self.published or str(self.index[name]) in listed
+                if there and (result := self._result(name, final)):
                     self.known[name] = result
                     continue
                 if name not in self.damaged:
@@ -167,13 +225,16 @@ class Source:
         self.damaged.pop(name, None)
         return result
 
-    def confirm_absent(self, name):
-        """Ask the server, because a cached listing can hide the last result."""
+    def absent(self, name):
+        """Ask the server whether there is no result, because a cached listing can hide one."""
         try:
             engine._confirm_absent(self.folder / "results" / str(self.index[name]))
-        except (Error, OSError):
-            return False
-        return True
+            return True
+        except Error:
+            self.published.add(name)
+        except OSError:
+            pass
+        return False
 
 
 class Crew:
@@ -212,14 +273,18 @@ class Crew:
     def hear(self, root, queue, now):
         """Take in an answer from Slurm. Ask again soon at first, then once per lease."""
         self.delay = min(engine.LEASE, max(min(5, engine.LEASE / 4), 2 * self.delay))
-        self.queue, self.next_query = queue, now + self.delay
+        self.next_query = now + self.delay
+        if not queue.error:
+            self.queue = queue
         self._resolve(root, now)
 
     def _resolve(self, root, now):
-        view = pools.Pool(root, self.manifest, self.departed, slurm.announced(root)).resolve(self.queue)
+        view = pools.Pool(root, self.manifest, self.departed, slurm.announced(root))
         if view.ids != self.ids:
             self.ids, self.next_query = view.ids, _NEVER
-        ended = {i for i, slot in enumerate(view.slots) if slot.lifetime == "ended"}
+        # A worker that signed off does nothing more, whatever Slurm says about its job, or if it says nothing.
+        ended = {i for queue in ([None, self.queue] if self.queue else [None])
+                 for i, slot in enumerate(view.resolve(queue).slots) if slot.lifetime == "ended"}
         self.over = len(ended) == len(view.slots)
         if not view.owner:
             self.sizes = [size for i, size in enumerate(view.sizes) if i not in ended and i not in self.departed]
@@ -278,41 +343,40 @@ class Suppliers:
 
     def judge(self, log):
         """{wait: what it gets or why it gets nothing}, for the open ones where that is certain."""
-        answers, batches = {}, {}
-        for name in log.open:
-            at = log.at[name]
-            if "outputs" in at:
-                answers[name] = {"status": "supplied", "outputs": at["outputs"]}
-            elif "lost" in at:
-                answers[name] = {"status": "unfinished", "error": at["lost"]}
-            else:
-                batches.setdefault(at["batch"], []).append(name)
-        waiting = {}
-        for names in batches.values():
-            source = self.source(log.at[names[0]])
-            try:
-                if source.visible() and source.refresh(self._tasks(log, names), final=self._final(source)):
-                    waiting[source] = names
-            except _UNREADABLE:
-                continue  # Look again. Status says that it is not visible.
-        self.look({source.pool: source.root for source in waiting if not source.archived})
-        hopeless = {}
-        for source, names in waiting.items():
-            try:
-                hopeless[source] = self._hopeless(source, self._tasks(log, names))
-            except _UNREADABLE:
-                continue
-        for names in batches.values():
-            source = self.source(log.at[names[0]])
-            for name in names:
-                at = log.at[name]
-                if found := source.known.get(at["task"]) or hopeless.get(source, {}).get(at["task"]):
-                    answers[name] = _outcome(at, log.ports[name], found)
+        waits, answers = log.open, {}
+        found = self.find({name: at for name, at in waits.items() if "batch" in at})
+        for name, at in waits.items():
+            if "digest" in at:
+                answers[name] = {"status": "supplied", **at}
+            elif "error" in at:
+                answers[name] = _nothing(at, "unfinished", at["error"])
+            elif name in found:
+                answers[name] = outcome(at, found[name])
         return answers
 
-    @staticmethod
-    def _tasks(log, names):
-        return [log.at[name]["task"] for name in names]
+    def find(self, places):
+        """{name: the result of its command, or why there will be none}, where that is certain."""
+        batches = {}
+        for at in places.values():
+            batches.setdefault(at["batch"], set()).add(at["task"])
+        sources = {at["batch"]: self.source(at) for at in places.values()}
+        waiting, hopeless = {}, {}
+        for batch, tasks in batches.items():
+            source = sources[batch]
+            try:
+                if source.visible() and source.refresh(tasks, final=self._final(source)):
+                    waiting[batch] = source
+            except _UNREADABLE:
+                continue  # Look again. Status says that it is not visible.
+        self.look({source.pool: source.root for source in waiting.values() if not source.archived})
+        for batch, source in waiting.items():
+            try:
+                hopeless[batch] = self._hopeless(source, batches[batch])
+            except _UNREADABLE:
+                continue
+        found = {name: sources[at["batch"]].known.get(at["task"]) or hopeless.get(at["batch"], {}).get(at["task"])
+                 for name, at in places.items()}
+        return {name: result for name, result in found.items() if result}
 
     def _final(self, source):
         """Whether nobody will repair a damaged result. We treat one of our own pool as a failure at once."""
@@ -324,20 +388,19 @@ class Suppliers:
 
         A pool can go on for something else, which may in turn wait for our own pool.
         """
-        why = self._stuck(source, source.refresh(tasks, final=self._final(source)))
-        if not why:
-            return {}
         # The last result can arrive between our look and the end of its worker.
-        source.refresh(tasks, final=self._final(source))
-        return {task: {"status": "unfinished", "why": why[task]} for task in tasks
-                if task in why and task not in source.known
-                and (source.archived or not self.ask or source.confirm_absent(task))}
+        lost = self._stuck(source, source.refresh(tasks, final=self._final(source)))
+        if self.ask:  # A client only shows this. A worker acts on it.
+            absent = {root: source.absent(root) for root in {root for task, (_, root) in lost.items() if task in tasks}}
+            lost = {task: (why, root) for task, (why, root) in lost.items() if absent.get(root)}
+        return {task: {"status": "unfinished", "why": lost[task][0]} for task in tasks if task in lost}
 
     def _stuck(self, source, unfinished):
+        """{command that nobody will do: (why, the command whose missing result shows it)}"""
         crew = self.crews.get(source.pool)
         if source.archived or crew and crew.over:
             how = "was cancelled" if (source.root / "cancel").exists() else "ended"
-            return dict.fromkeys(unfinished, f"Batch {source.batch} {how}")
+            return {name: (f"Batch {source.batch} {how}", name) for name in unfinished if name in source.index}
         why = {}
         if crew is None or crew.sizes is None:
             return why
@@ -353,28 +416,31 @@ class Suppliers:
                 if any(not engine.missing(need, size) for size in crew.sizes):
                     continue
                 if not engine.match(task, source.manifest["reuse"], source.known):  # any worker can publish a reuse
-                    why[name] = f"Pool {source.pool} lost all workers that can run {name}"
+                    why[name] = f"Pool {source.pool} lost all workers that can run {name}", name
         return why
 
 
-def _outcome(at, ports, found):
+def _nothing(at, status, error, cause=None):
+    """The end of a wait without a value. ``cause`` is what failed first."""
+    return {**at, "status": status, "error": error, "blocked_by": cause or at["operation"]}
+
+
+def outcome(at, found):
     """What another batch says about a command, in the words of the batch that waits."""
     name, batch, status = at["operation"], at["batch"], found["status"]
-    where = {k: at[k] for k in ("pool", "batch", "operation", "task", "ports") if k in at}
     if status == "failed":
-        return {"status": "failed", "error": f"{name} failed in batch {batch}. {found['error']}", **where}
-    if status == "unfinished":
-        why = f"{found['why']} before {name} finished" if "why" in found else found["error"]
-        return {"status": "unfinished", "error": why, **where}
+        return _nothing(at, status, f"{name} failed in batch {batch}. {found['error']}")
     if status == "blocked":
         cause = found["blocked_by"]
-        return {"status": "blocked", "blocked_by": cause, **where,
-                "error": f"{name} did not run in batch {batch}, because {cause} did not finish"}
-    theirs = at.get("ports", {})
-    outputs = {port: found["outputs"].get(theirs.get(port, port)) for port in ports}
-    if lacking := [port for port, key in outputs.items() if key is None]:
-        return {"status": "unfinished", "error": f"{name} has no output {lacking[0]!r} in batch {batch}", **where}
-    return {"status": "supplied", "outputs": outputs, **where,
+        return _nothing(at, status, f"{name} did not run in batch {batch}, because {cause} did not finish", cause)
+    if status == "unfinished":
+        return _nothing(at, status, f"{found['why']} before {name} finished" if "why" in found else found["error"])
+    if status == "reused" and at.get("fresh"):
+        return _nothing(at, "unfinished", f"Batch {batch} took an earlier result for {name}, "
+                                          "but this work was submitted for a new one")
+    if at["output"] not in found["outputs"]:
+        return _nothing(at, "unfinished", f"{name} has no output {at['output']!r} in batch {batch}")
+    return {**at, "status": "supplied", "digest": found["outputs"][at["output"]],
             **({"run": found["run"]} if status == "reused" else {})}
 
 
@@ -392,8 +458,8 @@ def explain(folder, manifest, states, suppliers):
     if not log.open:
         return {}
     answers, reasons = suppliers.judge(log), {}
-    for name in log.open:
-        at, answer = log.at[name], answers.get(name)
+    for name, at in log.open.items():
+        answer = answers.get(name)
         if answer is None:
             source = suppliers.source(at)
             reasons[name] = f"Waiting for {at['operation']} in batch {at['batch']}"
@@ -402,8 +468,8 @@ def explain(folder, manifest, states, suppliers):
             elif (source.root / "cancel").exists():
                 reasons[name] += ", which was cancelled"
         elif answer["status"] != "supplied":
-            reasons[name] = (f"{answer['error'].rstrip('.')}. If you run {name} again before this batch gives up, "
-                             "it uses the new result")
+            reasons[name] = (f"{answer['error'].rstrip('.')}. If you run {data_of(name)} again before this batch "
+                             "gives up, it uses the new result")
     waiting = {}
     if not reasons:
         return waiting
@@ -428,13 +494,13 @@ def summary(folder, manifest, states):
     for name in manifest["order"] if causes else ():
         if states.get(name) == "blocked":
             for cause in causes.get(manifest["twins"].get(name, {}).get("of", name), ()):
-                blocks.setdefault(cause, []).append(name)
+                blocks.setdefault(cause, set()).add(name)
     report = {}
     for name, at in log.at.items():
-        made = log.made.get(name)
-        said = {"batch": at.get("batch"), "state": "waiting"}
-        if made:
-            said = {"batch": made.get("batch"), "state": made["status"], "error": made.get("error"),
-                    "blocks": blocks.get(name)}
-        report[name] = {k: v for k, v in said.items() if v}
+        now = log.made.get(name) or {"status": "waiting", **at}
+        entry = report.setdefault(now["operation"], {})
+        if now["status"] in engine.DEAD or entry.get("state") in (None, "supplied"):  # one entry for all its outputs
+            entry.update(state=now["status"], **{k: now[k] for k in ("batch", "error") if k in now})
+        if name in blocks:
+            entry["blocks"] = [n for n in manifest["order"] if n in blocks[name] or n in entry.get("blocks", ())]
     return report

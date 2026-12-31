@@ -99,7 +99,7 @@ class Supplies(QueueCase):
         with self.assertRaisesRegex(Error, "Earlier work failed"):
             s.submit("solve")
         waiting = s.status()["pools"][b]["waiting"]["make-solve"]
-        self.assertRegex(waiting, f"make-mesh failed in batch {a}. Exit status 3.*run make-mesh again")
+        self.assertRegex(waiting, f"make-mesh failed in batch {a}. Exit status 3.*run mesh again")
         self.declare_mesh("echo better {n:value} > {o}")
         again = s.submit("solve")
         self.assertEqual((again["operations"], again["elsewhere"]), (["make-mesh"], {"make-solve": b}))
@@ -207,7 +207,7 @@ class Supplies(QueueCase):
         result.write_bytes(good)
         self.gone("1", state="COMPLETED")
         s.collect(a)
-        self.assertEqual(self.answer(b)["make-mesh"]["status"], "supplied")
+        self.assertEqual(self.answer(b)["data mesh"]["status"], "supplied")
         self.work(b)
         self.assertEqual(s.collect(b)[b]["ran"], ["make-solve"])
 
@@ -309,10 +309,10 @@ class Supplies(QueueCase):
         self.declare_mesh()
         with mock.patch.object(s.batches, "redirect"):
             c = s.submit("mesh")["pool"]
-        self.assertEqual(self.log(b).at["make-mesh"]["batch"], a)
+        self.assertEqual(self.log(b).at["data mesh"]["batch"], a)
         with open_study(self.root) as other:
             other.collect(c)
-        self.assertEqual(self.log(b).at["make-mesh"]["batch"], c)
+        self.assertEqual(self.log(b).at["data mesh"]["batch"], c)
 
     def test_a_missing_archive_ends_the_wait(self):
         s = self.study

@@ -126,9 +126,9 @@ def new_pool(home):
     return Path(home) / "batches" / name
 
 
-def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, awaits=(), **extra):
+def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, awaits=None, **extra):
     """Write a new batch. ``tasks`` are in an order that respects dependencies.
-    ``awaits`` names operations of other batches whose outputs they need.
+    ``awaits`` says for each data item that they need from another batch where that batch makes it.
 
     The first batch of a pool names its workers. Slurm workers have ``capacities``,
     known in full before the first job. A local run has an ``owner``.
@@ -145,7 +145,7 @@ def create(home, tasks, reuse, *, folder=None, addition=False, capacities=None, 
         (folder / part).mkdir()
     # A list, because the order matters and JSON objects are written sorted.
     # Raise the format with any new setting, so a worker that would ignore it stops.
-    manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, "awaits": list(awaits), **extra}
+    manifest = {"format": BATCH_FORMAT, "commands": tasks, "reuse": reuse, "awaits": awaits or {}, **extra}
     _publish(folder / "manifest.json", manifest)
     return folder
 
@@ -250,8 +250,11 @@ def match(task, reuse, results):
 
 
 def _key(ref, results):
-    """The digest of a stored copy, or of what another command made."""
-    return ref.get("blob") or results[ref["task"]]["outputs"][ref["output"]]
+    """The digest of a stored copy, or of what another command made or a wait got. None if there is none."""
+    if "blob" in ref:
+        return ref["blob"]
+    made = results.get(ref["task"], {})
+    return made.get("outputs", {}).get(ref["output"]) if "output" in ref else made.get("digest")
 
 
 def _confirm_absent(path):
@@ -273,10 +276,21 @@ def _confirm_absent(path):
         pass
 
 
-def results(batch, manifest=None, *, final=False):
+def reach(start, links):
+    """All that can be reached from ``start``, which counts too. ``links`` gives the next ones."""
+    seen, todo = set(start), list(start)
+    while todo:
+        more = set(links(todo.pop()) or ()) - seen
+        seen |= more
+        todo += more
+    return seen
+
+
+def results(batch, manifest=None, *, final=False, used=()):
     """{task: result}. A command behind a failed one is reported as blocked.
 
-    Includes what the batch got for the operations it awaits, once that is known.
+    Includes what the batch got for its waits, once that is known. Others have ``used`` the
+    results of these commands, so they must be there. An error says that they are not visible yet.
     """
     from . import supplies
 
@@ -286,7 +300,8 @@ def results(batch, manifest=None, *, final=False):
     directory = Path(batch) / "results"
     published = set(os.listdir(directory))
     log = supplies.Log(batch, manifest).read()  # After the listing, because each result came after its inputs.
-    if final:
+    used = reach(used, lambda name: _parents(tasks[name]) if name in tasks else ())
+    if final or not used.isdisjoint(log.open):
         log.confirm()
     found = dict(log.made)
     unseen = set() if final else set(log.open)
@@ -300,8 +315,14 @@ def results(batch, manifest=None, *, final=False):
                 continue
             except (IsADirectoryError, FileNotFoundError):
                 pass  # a collector's probe
-        if final:
-            _confirm_absent(directory / str(index))
+        if final or name in used:
+            try:
+                _confirm_absent(directory / str(index))
+            except Error:
+                if name not in used or not (directory / str(index)).is_file():
+                    raise
+                found[name] = _result(directory / str(index), task, reusable)  # The question made it visible.
+                continue
         for parent in sorted(_parents(task)):
             cause = found.get(parent, {})
             if cause.get("status") in DEAD:
@@ -1257,7 +1278,7 @@ def work(batch, *, announce=None, **options):
         _publish(worker.batch / "capacity.json", {**worker.total, "nodes": worker.nodes})
     if announce and (worker.idle_seconds or worker.waits):
         announce(worker.batch.name, worker.idle_seconds,
-                 {name: at["batch"] for name, at in worker.supplies.at.items()})
+                 {at["operation"]: at["batch"] for at in worker.supplies.at.values() if "batch" in at})
     worker.work()
 
 

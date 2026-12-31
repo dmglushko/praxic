@@ -261,7 +261,7 @@ def _work_files(r):
 def _elsewhere(r):
     for name, batch in r.get("elsewhere", {}).items():
         yield f"Not done here: {name}, which batch {batch} already has" + (
-            ". It uses the new results if it still waits for them" if name in r.get("feeds", ()) else "")
+            ". It will use the new results" if name in r.get("feeds", ()) else "")
 
 
 def _undone(waits):
@@ -285,7 +285,8 @@ def run(r):
     if r["blocked"]:
         yield f"Not run, because something above failed: {', '.join(r['blocked'])}"
     for name, wait in _undone(r.get("awaits", {})).items():
-        yield f"  {wait.get('error') or name + ' did not arrive from batch ' + wait['batch']}"
+        yield "  " + (wait.get("error") or (
+            f"{name} did not arrive from batch {wait['batch']}" if "batch" in wait else f"{name} has a result now"))
     yield from _elsewhere(r)
     if r["unfinished"]:
         yield f"Unfinished: {', '.join(r['unfinished'])}"

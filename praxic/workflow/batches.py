@@ -56,11 +56,12 @@ class Commands(NamedTuple):
     reuse: dict  # earlier runs that a command may turn out to repeat
     twins: dict  # operations that share a command
     asked: dict  # operations of the plan that another batch holds, as the graph wants them now
-    awaits: list = []  # those of them whose outputs the commands need
+    needs: dict = {}  # {operation of the plan: those of the plan that make its inputs}
+    awaits: dict = {}  # {wait: the output of another batch that the commands need}
     repeated: dict = {}  # {input that has a result: batch that computes it again}
     makes: set = frozenset()  # the data that its operations make
     elsewhere: dict = {}  # {operation that is not needed by the commands: the batch that keeps it}
-    feeds: list = []  # those of them that use what the commands make
+    fed: list = []  # those of them that should use what the commands make
 
 
 class Batches:
@@ -72,6 +73,7 @@ class Batches:
         # once they are out. Otherwise returning a report is delivery enough.
         self.defer = False
         self.locked = False
+        self.passed_on = False  # whether open waits know of the last change, while locked
         self._delivered = []
         self._issues = {}  # {pool that cannot be read: why}, while locked
         self._known = {}  # {batch: (folder, manifest)}, while locked
@@ -152,7 +154,7 @@ class Batches:
                 for batch, info in record.batches.items():
                     if not info.admitted and only in (None, name):
                         self._recover_add(self.path(name), batch, info.number)
-            self.locked = True
+            self.locked, self.passed_on = True, False
             try:
                 yield
             finally:
@@ -283,44 +285,31 @@ class Batches:
         """
         if not commands.asked:
             return commands
-        held = self.holding(commands.asked)
         if not commands.order:
             self.refuse_overlap(commands.asked.keys())
-        wanted = {**{t["name"]: t for t in commands.tasks}, **commands.twins, **commands.asked}
-        above = {name: engine._parents(entry) for name, entry in wanted.items()}
         below = {}
-        for name, parents in above.items():
+        for name, parents in commands.needs.items():
             for parent in parents:
                 below.setdefault(parent, set()).add(name)
-        fed = _reach(commands.order, below)
-        if named:
-            # What the held work needs besides belongs to the step too.
-            if other := commands.asked.keys() - _reach(fed, above):
-                self.refuse_overlap(other)
-        self.require_same(commands.asked, held, new=set(commands.order))
-        ports = {}
-        for task in commands.tasks:
-            for ref in task["inputs"].values():
-                if entry := commands.asked.get(ref.get("task")):
-                    ports.setdefault(ref["task"], {})[ref["output"]] = entry["outputs"][ref["output"]]
-        awaits = []
-        for name in sorted(ports):
-            pool, batch = held[name]
-            if (self.path(pool) / "cancel").exists():
-                raise Error(f"Batch {batch} was cancelled before it finished {name}. "
-                            f"Collect {pool} once it has stopped, then try again")
-            awaits.append({"name": name, "ports": ports[name], "pool": pool, "batch": batch,
-                           "task": self._command(pool, batch, name)})
-        elsewhere = sorted(commands.asked.keys() - _reach(commands.order, above))
-        return commands._replace(awaits=awaits, elsewhere={name: held[name][1] for name in elsewhere},
-                                 feeds=[name for name in elsewhere if name in fed])
+        fed = engine.reach(commands.order, below.get)
+        # What the held work needs besides belongs to the step too.
+        if named and (other := commands.asked.keys() - engine.reach(fed, commands.needs.get)):
+            self.refuse_overlap(other)
+        makers = self.require_same(commands.asked, new=set(commands.order))
+        awaits = {ref["task"]: commands.awaits[ref["task"]] for task in commands.tasks
+                  for ref in task["inputs"].values() if ref.get("task") in commands.awaits}
+        for wait, (operation, port, fresh) in awaits.items():
+            awaits[wait] = {**makers.place(operation, port), **({"fresh": True} if fresh else {})}
+        elsewhere = sorted(commands.asked.keys() - engine.reach(commands.order, commands.needs.get))
+        return commands._replace(awaits=awaits, elsewhere={name: makers.held[name][1] for name in elsewhere},
+                                 fed=[name for name in elsewhere if name in fed])
 
     def queued_in(self, root, commands, requested):
         """The batch of this pool that already does exactly what is requested, or None."""
         held = self.holding(commands.asked)
-        if any(held[name][0] != root.name for name in requested):
-            return None
-        self.require_same(commands.asked, held, wanted=True)
+        if len({held[name] for name in requested}) > 1 or held[requested[0]][0] != root.name:
+            return None  # One receipt names one batch.
+        self.require_same(commands.asked, wanted=True)
         return held[requested[0]][1]
 
     def _part(self, pool, batch):
@@ -329,57 +318,32 @@ class Batches:
             self._known.update((folder.name, (folder, manifest)) for folder, manifest in self._read(self.path(pool)).items())
         return self._known[batch]
 
-    def _command(self, pool, batch, name):
-        """Twins share the command of another operation."""
-        _, manifest = self._part(pool, batch)
-        return manifest["twins"].get(name, {}).get("of", name)
+    def _manifest(self, pool, batch):
+        return self._part(pool, batch)[1]
 
-    def require_same(self, asked, held, *, new=frozenset(), wanted=False):
-        """An active batch may work on an earlier declaration of the same name."""
+    def require_same(self, asked, *, new=frozenset(), wanted=False):
+        """Raise unless other batches do what is asked for now, and can still finish it."""
+        makers = supplies.Makers(self.holding(asked), self._manifest)
+        places = {name: makers.command(name) for name in asked}
+        found = supplies.Suppliers(self.home).find(places)
+        for name, at in places.items():
+            result = found.get(name)
+            if result is None and (self.path(at["pool"]) / "cancel").exists():
+                raise Error(f"Batch {at['batch']} was cancelled before it finished {name}. "
+                            f"Collect {at['pool']} once it has stopped, then try again")
+            if result and result["status"] in engine.DEAD and not engine.damaged(result):
+                raise Error(f"{supplies.outcome(at, result)['error'].rstrip('.')}. "
+                            f"Run praxic collect {at['pool']}, then try again")
         checked = {}
-        for name in asked:
-            pool, batch = held[name]
+        for name, at in places.items():
+            batch = at["batch"]
             if batch not in checked:
-                folder, manifest = self._part(pool, batch)
-                checked[batch] = folder, manifest, _check_publications(self.path(pool), folder, manifest)
-            if not self._same_request(name, asked, held, *checked[batch], new, wanted):
+                folder, manifest = self._part(at["pool"], batch)
+                checked[batch] = manifest, _check_publications(self.path(at["pool"]), folder, manifest)
+            if not _same_request(asked[name], name, batch, *checked[batch], makers, new, wanted):
                 raise Error(f"Batch {batch} works on a different recipe, input or request for {name}. "
-                            f"Wait for it to finish, then run praxic collect {pool} and try again, or cancel it")
-
-    def _same_request(self, name, asked, held, folder, manifest, results, new, wanted):
-        now, twin = asked[name], manifest["twins"].get(name)
-        # A twin may now be requested on its own. Compare its original
-        # inputs, including ignored ones, rather than its command's inputs.
-        old = twin or manifest["tasks"][name]
-        if (old["recipe"] != now["recipe"] or old["inputs"].keys() != now["inputs"].keys()
-                or not set(old["ignored"]) <= set(now["ignored"]) or (now["fresh"] and not old["fresh"])
-                or wanted and not set(now["wanted"]) <= set(old["wanted"])):
-            return False
-        awaited = {entry["name"]: entry["ports"] for entry in manifest["awaits"]}
-        for port, was in old["inputs"].items():
-            ref, maker = now["inputs"][port], now["makers"].get(port)
-            if was["name"] != ref["name"]:
-                return False
-            if "blob" in was:
-                if was["blob"] != ref.get("blob"):
-                    return False
-                continue
-            got = results.get(was["task"], {})
-            if was["task"] in awaited and not got:
-                # It will be pointed at whatever makes this data now, but never at other data.
-                same = awaited[was["task"]][was["output"]] == now["data"][port]
-            elif "blob" in ref:  # a collected parent now appears as stored bytes
-                same = got.get("outputs", {}).get(was["output"]) == ref["blob"]
-            elif was["task"] in awaited:
-                same = maker not in new and (got.get("operation"), got.get("batch")) == (
-                    maker, held.get(maker, (None, None))[1])
-            else:
-                same = (was["output"] == ref["output"] and maker not in new
-                        and manifest["twins"].get(maker, {}).get("of", maker) == was["task"]
-                        and held.get(maker, (None, None))[1] == folder.name)
-            if not same:
-                return False
-        return True
+                            f"Wait for it to finish, then run praxic collect {at['pool']} and try again, or cancel it")
+        return makers
 
     # Wait for other batches -------------------------------------------------
 
@@ -406,47 +370,57 @@ class Batches:
         that makes it, the port)}. This only follows from the present state, so the next change makes up
         for one that was interrupted.
         """
+        self.passed_on = True
         try:
             waiting = self._waiting()
             if not waiting:
                 return
-            found = present({data for *_, log in waiting for name in log.open for data in log.ports[name].values()})
-            held = self.holding({operation for _, operation, _ in found.values()})
+            now = present({supplies.data_of(name) for *_, log in waiting for name in log.open})
+            makers = supplies.Makers(self.holding({operation for _, operation, _ in now.values()}), self._manifest)
         except (Error, OSError):
             return  # The change itself succeeded. Status still shows what this waits for.
-        suppliers = supplies.Suppliers(self.home)
-        for _, _, log in waiting:
+        suppliers, above, active = supplies.Suppliers(self.home), self._above(waiting), self.state.owners()
+
+        def gone(at):
+            return at["pool"] not in active and not suppliers.source(at).visible()
+
+        for _, batch, log in waiting:
             try:
-                for _ in range(3):  # A worker may write down what it got as we look.
-                    answers = suppliers.judge(log)
-                    changes = {name: at for name in log.open
-                               if (at := self._better(log, name, answers.get(name), found, held, suppliers))}
-                    if not changes or log.publish(changes):
+                while True:  # Workers may write down what they got as we look. Each entry ends some waits.
+                    turn, answers = log.turn, suppliers.judge(log)
+                    old, changes = dict(log.at), {}
+                    for name, at in log.open.items():
+                        new = makers.better(
+                            at, now.get(supplies.data_of(name)), answers.get(name), gone=gone,
+                            circular=lambda to, wait=(batch, name): wait in engine.reach([(to["batch"], to["task"])], above))
+                        if new:
+                            changes[name] = log.at[name] = new  # The next one must not close a circle with it.
+                    log.at = old
+                    if not changes or log.publish(changes) or log.turn == turn:
                         break
             except (Error, OSError, ValueError, KeyError, TypeError):
                 continue
 
-    def _better(self, log, name, answer, found, held, suppliers):
-        """Where a wait should look from now on, or None if it is right already."""
-        at, now = log.at[name], {port: found.get(data) for port, data in log.ports[name].items()}
-        if all(now.values()):
-            if all(key for key, _, _ in now.values()):
-                # What is there already comes first. A repeat may fail, and nobody should wait for it.
-                value = {port: key for port, (key, _, _) in now.items()}
-                same = value in ((answer or {}).get("outputs"), at.get("outputs"))
-                return None if same else {"outputs": value}
-            maker = next(iter(now.values()))[1]
-            if maker in held and all(operation == maker for _, operation, _ in now.values()):
-                pool, batch = held[maker]
-                theirs = {port: other for port, (_, _, other) in now.items()}
-                new = {"pool": pool, "batch": batch, "operation": maker, "task": self._command(pool, batch, maker),
-                       **({"ports": theirs} if any(p != o for p, o in theirs.items()) else {})}
-                made = self._part(pool, batch)[1]["tasks"][new["task"]]["outputs"]
-                if set(theirs.values()) <= made.keys():
-                    return None if new == at else new
-        if answer is None and at["pool"] not in self.state.owners() and not suppliers.source(at).visible():
-            return {"lost": f"The files of batch {at['batch']} are gone, and it had not finished {name}"}
-        return None
+    def _above(self, waiting):
+        """What a (batch, command or wait) of the active batches still needs, as the logs say now."""
+        logs = {batch: log for _, batch, log in waiting}
+
+        def above(node):
+            batch, name = node
+            if batch in logs and name in logs[batch].at:
+                at = logs[batch].at[name]
+                return [(at["batch"], at["task"])] if name not in logs[batch].made and "batch" in at else ()
+            tasks = self._known[batch][1]["tasks"] if batch in self._known else {}
+            return [(batch, parent) for parent in engine._parents(tasks[name])] if name in tasks else ()
+
+        return above
+
+    def feeds(self, batch, operations):
+        """Those of the operations that now wait for a command of this batch."""
+        makers, above = supplies.Makers(self.holding(operations), self._manifest), self._above(self._waiting())
+        starts = {name: makers.command(name) for name in operations if name in makers.held}
+        return [name for name, at in starts.items()
+                if any(where == batch for where, _ in engine.reach([(at["batch"], at["task"])], above))]
 
     def _stuck(self, pool, commands, after=None):
         """A pool whose jobs would only start after work that waits for them, or None.
@@ -457,13 +431,13 @@ class Batches:
         waiting = self._waiting()
         if not waiting and not commands.awaits:
             return None
-        links = {("work", pool): {("start", pool), *(("work", entry["pool"]) for entry in commands.awaits)}}
+        links = {("work", pool): {("start", pool), *(("work", at["pool"]) for at in commands.awaits.values())}}
         for name, _, log in waiting:
             needs = links.setdefault(("work", name), {("start", name)})
-            for wait in log.open:
-                if source := log.at[wait].get("pool"):
-                    needs.add(("work", source))
-                if commands.makes & set(log.ports[wait].values()):
+            for wait, at in log.open.items():
+                if "batch" in at:
+                    needs.add(("work", at["pool"]))
+                if supplies.data_of(wait) in commands.makes:
                     needs.add(("work", pool))
         for name in {*self.state.owners(), pool}:
             links.setdefault(("work", name), {("start", name)})
@@ -476,7 +450,7 @@ class Batches:
             except (Error, OSError, KeyError):
                 continue
         return next((name for (what, name), first in links.items()
-                     if what == "start" and first and (what, name) in _reach(first, links)), None)
+                     if what == "start" and first and (what, name) in engine.reach(first, links.get)), None)
 
     def start_after(self, batch, commands):
         """{pool: "after" or "afterany"} and the sbatch condition, if none of the commands can do anything earlier.
@@ -485,7 +459,7 @@ class Batches:
         time limit. A pool that stays open for additions says little by ending, so only wait for its start.
         """
         kinds, jobs, records = {}, {}, self.state.active()
-        for pool in sorted({entry["pool"] for entry in commands.awaits}):
+        for pool in sorted({at["pool"] for at in commands.awaits.values()}):
             record, root = records[pool], self.path(pool)
             if record.owner or not record.jobs:
                 continue
@@ -496,7 +470,7 @@ class Batches:
                        if slot.lifetime != "ended" and i not in parts.departed]:
                 kinds[pool] = "after" if parts[root].get("idle_seconds") else "afterany"
                 jobs[pool] = ids
-        held_back = {entry["name"] for entry in commands.awaits if entry["pool"] in kinds}
+        held_back = {wait for wait, at in commands.awaits.items() if at["pool"] in kinds}
         inside = {t["name"] for t in commands.tasks}
         if any(not (parents & held_back or parents & inside) for parents in map(engine._parents, commands.tasks)):
             return {}, None
@@ -636,8 +610,8 @@ class Batches:
             except Error as exc:
                 raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
         report = {"cancelled": name}
-        others = {f"{wait} for batch {waiting}" for pool, waiting, log in self._waiting() if pool != name
-                  for wait in log.open if log.at[wait].get("pool") == name}
+        others = {f"{at['operation']} for batch {waiting}" for pool, waiting, log in self._waiting() if pool != name
+                  for at in log.open.values() if at.get("pool") == name}
         dependents = others and f"Other batches still wait for {', '.join(sorted(others))}"
         if warnings := [w for w in (damage, view.unknown, dependents, self._unread_warning({name})) if w]:
             report["warnings"] = warnings
@@ -844,11 +818,11 @@ class Batches:
     def _read(self, pool):
         """The batches of a pool. Raises unless all that the workers were given are visible."""
         self._check_pool(pool)
-        if pool.name not in self.state.owners():
+        given = self.state.given(pool.name)
+        if given is None:
             raise Error(f"No active pool {pool.name!r}. See praxic collect {pool.name}")
-        batches = self.state.active()[pool.name].batches
         try:
-            return _parts(pool, {name for name, batch in batches.items() if batch.admitted})
+            return _parts(pool, given)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._issues[pool] = (f"Pool {pool.name} needs attention: {exc}. {_restore(pool)}"
                                   if pool.exists() else _missing_pool(pool))
@@ -938,10 +912,16 @@ class Batches:
         seen = set()
 
         def together(folder, manifest, results):
-            for entry in manifest["awaits"]:
-                made = results.get(entry["name"], {})
-                pool, batch = made.get("pool"), made.get("batch")
-                if batch is None or batch in seen or made["operation"] not in self.state.reserved(batch):
+            sources = {}
+            for wait in manifest["awaits"]:
+                made = results.get(wait, {})
+                if "batch" in made:
+                    names, used = sources.setdefault((made["pool"], made["batch"]), (set(), set()))
+                    names.add(made["operation"])
+                    if made["status"] in ("supplied", "failed"):
+                        used.add(made["task"])
+            for (pool, batch), (names, used) in sources.items():
+                if batch in seen or not names & self.state.reserved(batch):
                     continue
                 seen.add(batch)
                 try:
@@ -949,7 +929,7 @@ class Batches:
                 except Error:
                     continue  # Its problem is reported there. A run recorded here can still be reused later.
                 # Leave the report and the release to a collection of that batch.
-                _report(self.state, self.path(pool), source, theirs, together, True, False, [])
+                _report(self.state, self.path(pool), source, theirs, together, True, False, [], used=used)
             return bring_in(folder, manifest, results)
 
         return together
@@ -1109,14 +1089,40 @@ def _operations(batch, manifest, results, active, pool, claim_names):
     return states
 
 
-def _reach(start, links):
-    """All that can be reached from ``start``, which counts too."""
-    seen, todo = set(start), list(start)
-    while todo:
-        more = links.get(todo.pop(), set()) - seen
-        seen |= more
-        todo += more
-    return seen
+def _same_request(now, name, batch, manifest, results, makers, new, wanted):
+    """Whether this batch does for an operation what is asked for ``now``.
+
+    An input is the same if it has the same bytes, or comes from the same output of the same command.
+    ``new`` operations run again, so what is there of them is not the same.
+    """
+    # A twin may now be requested on its own. Compare its original
+    # inputs, including ignored ones, rather than its command's inputs.
+    old = manifest["twins"].get(name) or manifest["tasks"][name]
+    if (old["recipe"] != now["recipe"] or old["inputs"].keys() != now["inputs"].keys()
+            or not set(old["ignored"]) <= set(now["ignored"]) or (now["fresh"] and not old["fresh"])
+            or wanted and not set(now["wanted"]) <= set(old["wanted"])):
+        return False
+    for port, was in old["inputs"].items():
+        ref = now["inputs"][port]
+        maker, output, fresh = now["makers"].get(port, (None, None, False))
+        if was["name"] != ref["name"]:
+            return False
+        got = results.get(was.get("task"), {})
+        if was.get("task") in manifest["awaits"] and not got:
+            # It will be pointed at whatever makes this data now, but never at other data.
+            if was["task"] != supplies.wait(now["data"][port]):
+                return False
+            if fresh and not manifest["awaits"][was["task"]].get("fresh"):
+                return False
+        elif "blob" in ref:  # also a collected parent, which now appears as stored bytes
+            if engine._key(was, results) != ref["blob"]:
+                return False
+        else:
+            place = None if maker in new else makers.place(maker, output)
+            at = got if was.get("task") in manifest["awaits"] else {**was, "batch": batch}
+            if place is None or any(at.get(k) != place[k] for k in ("batch", "task", "output")):
+                return False
+    return True
 
 
 def _occupied(folder):
@@ -1195,13 +1201,13 @@ def _pool_report(state, pool, parts, bring_in, running, *, release=True):
     return report
 
 
-def _report(state, pool, batch, manifest, bring_in, running, release, claims):
+def _report(state, pool, batch, manifest, bring_in, running, release, claims, used=()):
     previous = state.report(batch.name)
     done = set(manifest["order"]) - state.reserved(batch.name)
     if len(done) == len(manifest["order"]):
         return previous
     # A local run too can be recovered from another host on shared storage.
-    results = engine.results(batch, manifest, final=not running)
+    results = engine.results(batch, manifest, final=not running, used=used)
     # Twins and their command finish together. Never bind a released
     # operation again, even if a later edit makes the old run fit better.
     pending = [n for n in manifest["order"] if n not in done]

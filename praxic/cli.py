@@ -337,6 +337,8 @@ def _unhappy(args, result):
     match args.command:
         case "run":
             return not result["succeeded"] or bool(result.get("elsewhere"))
+        case "submit" | "add":
+            return bool(result.get("unreached"))
         case "collect":
             return any(not r["succeeded"] for r in result.values())
         case "check":

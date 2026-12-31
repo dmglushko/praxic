@@ -6,6 +6,7 @@ worker or scheduler. The graph decides if the declaration and inputs still match
 """
 
 from ..graph import exact
+from . import engine
 
 
 def update(state, pool, batch, manifest, pending, results, report):
@@ -18,12 +19,7 @@ def update(state, pool, batch, manifest, pending, results, report):
         elif outcome in ("failed", "blocked") and "declaration" in task:
             result = results[task.get("of", name)]
             # Resolve inputs made earlier in this same batch from its publications.
-            inputs = {}
-            for port, ref in task["inputs"].items():
-                key = ref.get("blob")
-                if "task" in ref:
-                    key = results.get(ref["task"], {}).get("outputs", {}).get(ref["output"])
-                inputs[port] = exact(key, ref["name"])
+            inputs = {port: exact(engine._key(ref, results), ref["name"]) for port, ref in task["inputs"].items()}
             entry = {
                 "pool": pool.name, "batch": batch.name, "directory": str(batch.relative_to(pool)),
                 "declaration": task["declaration"], "inputs": inputs, "logs": [],
