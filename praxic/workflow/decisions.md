@@ -86,9 +86,12 @@ A preliminary poll can add a dispute in the records without the claim. It cannot
 clear one. After a conflict ask again under the claim, even if a different
 collector has since cleared the dispute. Reconcile the list of tickets before
 updating the worker receipt. Recheck disputes just before cancellation.
-Only suppliers checked together may share a failed Slurm cluster lookup.
-Otherwise an outage while checking one pool could leave another without a
-cluster name after the controller recovered.
+After a failed Slurm cluster lookup, a worker checking suppliers waits one
+lease before trying again. Otherwise a ten-second timeout for each look
+can keep it from running independent steps. Submission, collection and
+cancellation ask independently. If both the first lookup and the first
+job receipt lack a cluster name, ask again before saving the job number.
+A brief outage could otherwise make another cluster's jobs look like ours.
 Reject duplicate receipts among active pools on the same machine. A Slurm number
 that never had another name can still be cancelled while nothing answers.
 

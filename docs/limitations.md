@@ -150,7 +150,7 @@ limits on CPUs, memory and concurrent jobs per user.
   that claim also wait. Continue or end the stopped process.
 - **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name, and
   refuses to submit to another cluster, for example with `--clusters` or `SBATCH_CLUSTERS`.
-  If `scontrol show config` fails at submission and `sbatch` returns no cluster name,
+  If both attempts at `scontrol show config` fail and `sbatch` returns no cluster name,
   Praxic cannot tell which cluster accepted the jobs. Collect or cancel them only from the
   cluster where you submitted them. Another cluster may use the same job numbers.
 - **Clocks that are wrong by more than an hour** can hide a change of a source file on a network

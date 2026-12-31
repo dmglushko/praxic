@@ -1769,6 +1769,19 @@ class OlderFormats(MachineCase):
                             s.value("x", int(s.read("x")) + 1)
                 self.assertEqual(self.values(), {"x": 2 if judged else 3})
 
+    def test_an_upgrade_during_the_last_check_for_old_pools(self):
+        other, check = self.open(), self.study.records.before_upgrade
+
+        def check_pools():
+            with on("other"):
+                other.value("y", 2)
+            check()
+
+        with on("mine"), mock.patch.object(self.study.records, "before_upgrade", check_pools):
+            with self.study.edit():
+                self.study.value("z", 3)
+        self.assertEqual(self.values(), {"x": 1, "y": 2, "z": 3})
+
     def test_another_machine_finishes_the_upgrade_first(self):
         other, lock, times = self.open(), changes.Changes.without_older_versions, []
 

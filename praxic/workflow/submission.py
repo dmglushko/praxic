@@ -268,6 +268,8 @@ def submit(adapter, ref, batch, slots, known, state):
             job_id = machines.ticket(adapter.submit(payload))
             told = getattr(adapter, "receipt_cluster", None)
             elsewhere = False
+            if not where and not told and not known and adapter.slurm_steps:
+                where = slurm.cluster()
             if told and told != where:
                 elsewhere = bool(known) or told != slurm.cluster()
                 where = f"{where or 'an unknown one'} and {told}" if known else told

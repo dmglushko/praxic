@@ -13,7 +13,6 @@ import os
 import re
 import stat
 import time
-from functools import cache
 from pathlib import Path
 
 from .. import machine
@@ -352,6 +351,16 @@ class Suppliers:
         self.home, self.ask, self.own = Path(home), ask, own
         self.sources = {}
         self.crews = {own.pool: own} if own else {}
+        self.next_cluster = _NEVER
+
+    def _cluster(self):
+        # If scontrol hangs, give the worker a lease to run other commands and send heartbeats.
+        # This delay belongs to this observer alone, never to submission, collection or cancellation.
+        if time.monotonic() >= self.next_cluster:
+            if name := slurm.cluster():
+                return name
+            self.next_cluster = time.monotonic() + engine.LEASE
+        return None
 
     def source(self, at):
         if at["batch"] not in self.sources:
@@ -361,13 +370,10 @@ class Suppliers:
     def look(self, roots):
         """Update the crews of these pools, with at most one poll per machine. ``roots`` is {pool: its folder}."""
         now = time.monotonic()
-        # One timeout for all suppliers leaves time for the worker's next heartbeat.
-        # A later look, a submission or a cancellation must be free to ask again.
-        cluster = cache(slurm.cluster)
         crews = [self.crews.setdefault(pool, Crew(pool)) for pool in roots]
         for crew in crews:
             try:
-                crew.look(roots[crew.pool], now, cluster)
+                crew.look(roots[crew.pool], now, self._cluster)
             except _UNREADABLE:
                 continue  # a delayed or moving folder
         quiet = [crew for crew in crews if crew.quiet and not crew.over and now >= crew.next_query]
@@ -377,7 +383,7 @@ class Suppliers:
             queue = self.ask(group[0].machine, requests, timeout=machines.POLL_TIMEOUT)
             for crew in group:
                 try:
-                    crew.hear(roots[crew.pool], queue, now, cluster)
+                    crew.hear(roots[crew.pool], queue, now, self._cluster)
                 except _UNREADABLE:
                     continue
 

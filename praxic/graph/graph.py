@@ -335,7 +335,7 @@ class Graph:
     # Choosing data --------------------------------------------------------------------
 
     @report_read_errors
-    def _aim(self, names=(), select=None, include_hidden=False, links=None, *, among=None, acting=False):
+    def _aim(self, names=(), select=None, include_hidden=False, links=None, *, among=None, acting=False, words=None):
         """What a command is about: named data, what a condition matches, or everything.
 
         Named data are never left out. Otherwise data with a tag that hides them
@@ -352,7 +352,7 @@ class Graph:
         found, by = self.names() if among is None else among, {}
         if select is not None:
             condition = self._condition(select)
-            found, by = self._matching(condition, found, links)
+            found, by = self._matching(condition, found, links, words)
         every = select is None
         if include_hidden or not any(row["hidden"] for row in self.records.tags.values()):
             return Aim(found, every=every, chosen=not every, include_hidden=include_hidden)
@@ -396,12 +396,14 @@ class Graph:
             raise Error(f"{exc}{hint}") from None
         return condition
 
-    def _matching(self, condition, names, links):
+    def _matching(self, condition, names, links, words):
         """The data that match, and {hidden data: the words it matches by}.
 
         Decides with what is cheap to know first: names and tags, stored inputs, files, then freshness.
         """
-        records, known, words = self.records, {}, {}
+        # A run can keep the state words that selected a decision while still checking its tags.
+        records, known = self.records, {}
+        words = {} if words is None else words
         patterns = {term: _pattern(term.value, self) for term in condition.terms("name")}
         step = 0
 
@@ -429,8 +431,8 @@ class Graph:
 
         answers, todo = {}, names
         for step in range(4):
-            if step == 3 and todo:
-                words = {n: _words(entry) for n, entry in self._observed(todo, links).items()}
+            if step == 3 and (unknown := [n for n in todo if n not in words]):
+                words |= {n: _words(entry) for n, entry in self._observed(unknown, links).items()}
             for name in todo:
                 maker = records.makers.get(name, (None,))[0]
                 answers[name] = decide(condition.tree, truth)

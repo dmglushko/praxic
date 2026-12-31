@@ -746,7 +746,9 @@ class Records:
                     # The earlier check could precede an old client's last submission.
                     # Here the snapshot is current and the old writer cannot start.
                     self.before_upgrade()
-                    self._save_base()
+                    # Checking the pools can itself read another machine's completed upgrade.
+                    if not self.in_changes:
+                        self._save_base()
             self.refresh(now=True)
         if self._finished:
             return

@@ -335,6 +335,8 @@ def _choices(r):
 
 def run(r):
     yield from _warnings(r)
+    for batch, names in r.get("earlier_interruptions", {}).items():
+        yield f"Interrupted in an earlier batch {batch}: {', '.join(names)}"
     if r["ran"]:
         yield f"Ran {', '.join(r['ran'])}" + (
             f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 and "seconds" in r else "")

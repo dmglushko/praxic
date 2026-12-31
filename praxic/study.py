@@ -1046,7 +1046,7 @@ class Study(Graph):
         return (self.records.loads != plan["state"][0] or
                 any(self.digest_of(self.records.data[k]) != key for k, key in plan["sources"].items()))
 
-    def _plan_and_reuse(self, aim, *, before=None, **options):
+    def _plan_and_reuse(self, aim, *, before=None, choose=None, **options):
         """Make a plan and point results at the runs it found, all for one state of the graph.
 
         A decision that turns out to be known already is followed at once, and
@@ -1064,7 +1064,14 @@ class Study(Graph):
             if current is not plan and current["reused"] and current["run"]:
                 if self._tasks(current, dry_run=True) != checked:
                     raise Outdated
-            return self._reuse(current, aim, options)
+            # A tag may have changed during sizing. Check before our own bindings change the state.
+            if choose and current["reused"] and choose() != aim:
+                raise Outdated
+            result = self._reuse(current, aim, options)
+            if choose:
+                # A result we just made current still counts as selected and reused.
+                result["select"] = choose, choose() if result["reused"] or result["chosen"] else aim
+            return result
 
         return self.records.repeat(work, partial(self.records.edit, ask=True, unclaimed=True))
 
@@ -1408,8 +1415,18 @@ class Study(Graph):
         _check_idle(idle_seconds)
         engine.check_launcher(cores, memory)
         warnings = self._look_first(lambda: self._settle_batches(self._work(targets, select, include_hidden)))
-        aim = self._work(targets, select, include_hidden)
+        aim = self._work(targets, select, include_hidden) if select is None else None
         report = _Rounds(warnings)
+        words, selected = {}, None
+
+        def choose(*, preparing=False):
+            # Once work has started, keep the original targets and their state at selection.
+            # A later edit can still hide a target or take its tag away.
+            if preparing and selected is None:
+                words.clear()
+            return self._aim(targets, select, include_hidden, acting=True, among=selected,
+                             words=words if preparing or selected is not None else None)
+
         while True:
             options = dict(fresh=fresh, repeated=report.tried, failed=report.lost)
 
@@ -1418,14 +1435,15 @@ class Study(Graph):
             def prepare(options=options, previous=previous):
                 nonlocal aim
                 if select is not None:
-                    aim = self._work(targets, select, include_hidden)
+                    aim = choose(preparing=True)
                 # Only a successful reservation can tell us what this round waits for.
                 report.report = deepcopy(previous)
-                plan = self._plan_and_reuse(aim, **options)
+                plan = self._plan_and_reuse(aim, choose=choose if aim.chosen else None, **options)
                 self._restore_inputs(aim)
                 work = self._new_work(aim, self._known_failures(report.lost), plan=plan, told=report.plan, **options)
+                if aim.chosen and work.plan is not plan:
+                    work.plan["select"] = plan["select"]
                 plan = work.plan
-                plan["select"] = select, include_hidden
                 report.same(work.fails)
                 if plan["run"]:
                     # Waiting for additions would only delay the steps that a decision asks for.
@@ -1446,6 +1464,8 @@ class Study(Graph):
                 plan, batch = self._look_first(prepare)
                 if not batch:
                     break
+                if select is not None and selected is None:
+                    selected = aim.names
                 try:
                     start = time.monotonic()
                     self.batches.local_started = True
@@ -1554,9 +1574,10 @@ class Study(Graph):
         if self.records.removals != plan["state"][1]:
             raise Outdated
         aim, options = plan["asked"]
-        select, include_hidden = plan.get("select", (None, False))
-        if select is not None and self._work((), select, include_hidden) != aim:
-            raise Outdated
+        if "select" in plan:
+            choose, expected = plan["select"]
+            if choose() != expected:
+                raise Outdated
         if self._changed_since(plan) or self.records.last != plan["revision"]:
             now = self._plan(aim=aim, **options)
             # Reuse was bound already. A new binding or decision needs another change.
@@ -1665,8 +1686,9 @@ class Study(Graph):
 
         def prepare(size):
             aim = self._work(targets, select, include_hidden)
-            plan = self._plan_and_reuse(aim, fresh=fresh, before=lambda commands: size(commands.tasks))
-            return {**plan, "warnings": warnings, "aim": aim, "named": bool(targets), "select": (select, include_hidden)}
+            choose = partial(self._work, targets, select, include_hidden) if aim.chosen else None
+            plan = self._plan_and_reuse(aim, fresh=fresh, before=lambda commands: size(commands.tasks), choose=choose)
+            return {**plan, "warnings": warnings, "aim": aim, "named": bool(targets)}
 
         return self._launch(prepare, profiles, adapter, ref, automatic=workers is None, idle_seconds=idle_seconds)
 
@@ -1801,8 +1823,8 @@ class Study(Graph):
     def _plan_addition(self, root, capacity, manifest, targets, fresh, select, include_hidden):
         pool, partition, machine = root.name, manifest.get("partition"), manifest.get("machine")
         aim = self._work(targets, select, include_hidden)
-        plan = self._plan_and_reuse(aim, fresh=fresh)
-        plan["select"] = select, include_hidden
+        choose = partial(self._work, targets, select, include_hidden) if aim.chosen else None
+        plan = self._plan_and_reuse(aim, fresh=fresh, choose=choose)
         commands = self._tasks(plan)
         report = {"pool": pool, "batch": None, "operations": commands.order,
                   "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"], **self._choices_made(plan)}

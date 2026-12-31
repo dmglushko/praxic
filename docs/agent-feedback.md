@@ -2,6 +2,17 @@
 
 ## Integration checks, 31 December 2026
 
+A reviewer ran `run --select "stale and paper"` and saw success without the
+steps the decision chose. The implementation agent checked two and three
+rounds, reuse and tag edits during preparation. A waiting worker also stalled
+on repeated cluster lookups. With one lookup per lease, twelve independent
+steps finished after one timeout. Restart tests covered an unread interruption
+and a missing report for a pool with an addition.
+
+During the random machine check, another machine finished an upgrade while
+the implementation agent's process checked for old pools. A test now
+causes that exact order and checks that both edits survive.
+
 The implementation agent checked the two ways to revisit an imported
 experiment. An ordinary import kept a locally chosen refinement. Discarding
 the changes removed it, and outside work that still needed it prevented

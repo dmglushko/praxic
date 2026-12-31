@@ -270,7 +270,10 @@ steps (`--idle-seconds`), and you pay for that.
 
 A pool may also contain work you did not ask `follow` to finish. Check the warnings
 for problems with that work, even on exit `0`. If `follow` ends without a report,
-`praxic collect` still shows the problems it found.
+`praxic collect` still shows the problems it found. A restarted follower can
+use its open jobs to retry interrupted work. Its report lists earlier
+interruptions of the requested work under `earlier_interruptions`. This
+leaves unrelated notices from those earlier archives unread.
 
 If it dies, the jobs finish the work they have and nothing is lost. Start the
 same command again and it takes over the same jobs. A user service does this for you:
@@ -954,8 +957,11 @@ over a shared filesystem with hard links, such as NFS or Lustre.
   as a whole. Only `with study.edit():` blocks need your help: catch
   `praxic.Conflict` and run the block again.
 - `run`, `submit` and `add` check the source files and evaluate `--select` again
-  before reserving work. If the plan
-  keeps changing, they stop after ten attempts. Unrelated edits do not restart
+  before the first reservation. The report counts what that attempt selected,
+  including results it made current by reuse. If a decision matches `final and stale`, `run` follows its steps
+  even after the decision becomes current. Later rounds keep those targets,
+  but an edit can still hide one or take its tag away.
+  If the plan keeps changing, they stop after ten attempts. Unrelated edits do not restart
   preparation. `follow` explains when the plan changes, pauses until the next
   check and gives up after ten minutes without progress.
 - If Praxic cannot see a change it read before, it waits up to five seconds. Check that the

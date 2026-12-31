@@ -58,8 +58,9 @@ states are `Study.WORDS`. A new state or outcome joins them, and then no tag can
 
 `run` and `submit` choose again after collecting finished work, because that can
 change states. `follow` chooses once when it starts so that the targets identify
-its pools. These commands keep the chosen names when planning again and follow
-their decisions. Without names or a condition they look at the whole graph again.
+its pools. After reserving the first round, `run` keeps the selected names
+and the state words that matched them. It checks later tag edits on those
+targets without selecting new ones. Without names or a condition they look at the whole graph again.
 
 ## Planning and reuse
 
@@ -342,7 +343,7 @@ What can still change while preparing a pool or an addition?
 
 | What was prepared | What the client checks before acting |
 | --- | --- |
-| Targets | At reservation, evaluate `--select` again for `run`, `submit` and `add`. Explicit names and the initial selection of `follow` are the caller's targets. With no targets, use the visible work in the current graph. |
+| Targets | Before the first reservation, evaluate `--select` again for `run`, `submit` and `add`. Check before binding reused results and compare with the selection after binding. Explicit names and the initial selection of `follow` are the caller's targets. With no targets, use the visible work in the current graph. |
 | Source files and stored copies | Check source digests again and reject the plan after any removal. |
 | Decisions, repeats, reuse and commands | If inputs or records changed, compare the new goals, choices, runs and prepared commands, including resources, twins and waits. A follower also checks whether another operation now holds equivalent work. |
 | Suppliers | Recheck any proposed queue dependency against the supplier, its machine, slots and undisputed tickets. Without a queue dependency, workers can wait themselves. |
@@ -386,8 +387,10 @@ looked, they may have seen half of a change, so they also start again. So everyt
 must call `still_ours` before it.
 
 Praxic asks `scontrol` for the local Slurm cluster at submission and checks any cluster
-in the reply to `sbatch`. A successful lookup lasts for the process. A failed one is shared
-only among suppliers checked in one pass. Where a pool has a recorded cluster, a client
+in the reply to `sbatch`. If neither gave a name, ask once more before saving the
+first job ID. A successful lookup lasts for the process. After a failed lookup
+each `Suppliers` waits one lease before asking again. Submission, collection
+and cancellation can ask immediately. Where a pool has a recorded cluster, a client
 that cannot match it will neither poll nor cancel the jobs. Only a person can confirm that
 the jobs ended, and even then a job in the queue with the name of this pool is a veto. If a later job lands on another
 cluster, the submission stops and the pool names both, so no machine decides about it alone.

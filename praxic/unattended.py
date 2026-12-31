@@ -33,6 +33,7 @@ class Follower:
         # A pool with these belongs to us, whichever process started it. An operation stands for its outputs.
         self.key = {"include_hidden": aim.include_hidden} if aim.every else sorted(set(aim.names))
         self.reports = {}  # {pool: its last report}
+        self.interruptions = {}  # unread when this follower started, reported with the retry
         self.watched = {}  # pools to look at until their last report, also if somebody else collects it
         self.mine = set()  # those of them that we or an earlier process submitted
         self.limited = {}  # {pool that did not get all its jobs: the limit that Slurm named}
@@ -90,6 +91,8 @@ class Follower:
         batches = self.study.batches
         for pool, report in self.reports.items():
             batches.deliver_report(pool, report)
+        for pool, keys in self.interruptions.items():
+            batches.deliver(pool, keys)
         batches.hand_over()
 
     # Pools ------------------------------------------------------------------
@@ -176,6 +179,10 @@ class Follower:
         study, self.idle = self.study, False
         self._deliver()
         self.wanted = self._operations(study._upstream(study._goals_and_steps(self.aim)))
+        # A previous follower may have collected the interruption and stopped before reporting it.
+        for pool, keys in study.batches.interruptions(self.wanted):
+            self.interruptions.setdefault(pool, set()).update(keys)
+            study.batches.deliver(pool, keys)
         for pool in self._watch(self.wanted):
             try:
                 report = study.batches.collect(study._import, pool)[pool]
@@ -392,6 +399,10 @@ class Follower:
             **({"stopped": self.stopped} if self.stopped else {}),
         }
 
+        for keys in self.interruptions.values():
+            for batch, operation, _ in sorted(keys):
+                report.setdefault("earlier_interruptions", {}).setdefault(batch, []).append(operation)
+
         if waits := {name: wait for part in parts for name, wait in part.get("awaits", {}).items()}:
             report["awaits"] = waits
 
@@ -422,8 +433,11 @@ class Follower:
             for batch, operation, state in sorted(problems_of(pool, collected)):
                 if operation in result.get(state, ()):
                     continue
-                part = collected if batch == pool else collected["additions"][batch]
+                if state == "unfinished" and operation in result["ran"]:
+                    continue
+                part = collected if batch == pool else collected.get("additions", {}).get(batch, {})
                 why = part.get("failed", {}).get(operation, {}).get("error") or part.get("not_followed", {}).get(operation)
+                why = why or collected.get("stopped")
                 detail = f": {why}" if why else ""
                 result.setdefault("warnings", []).append(f"{operation} {state} in batch {batch}{detail}. "
                                                          f"See praxic collect {pool}")

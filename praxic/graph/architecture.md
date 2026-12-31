@@ -240,7 +240,8 @@ A study in format 9 to 15 is read from `study.db` without touching it, also if a
 write was interrupted. The first change saves it as `study-format-N.db` and as `changes/0/0`,
 and leaves a `study.db` that older versions refuse. With older writers excluded,
 Praxic checks the last old state for active pools and unread reports again
-before publishing the first change. All of that happens before the `edit` block starts, so the block sees
+before publishing the first change. If that check reads another machine's
+completed upgrade, use it. All of that happens before the `edit` block starts, so the block sees
 what others have changed since. A call that is refused or changes nothing leaves the study as it was. If an older version still
 wrote to `study.db` after `changes/0/0` was there, that state is kept under another name and an error says so.
 

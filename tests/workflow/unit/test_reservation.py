@@ -6,10 +6,11 @@ import subprocess
 from contextlib import suppress
 from unittest.mock import patch
 
-from praxic import Error, open_study
-from praxic.workflow import engine, slurm, submission
+from praxic import Error, open_study, unattended
+from praxic.workflow import engine, slurm, submission, supplies
 from tests.helpers import downgrade, stranded
 from tests.machines import on
+from tests.unit.test_decisions import step
 from tests.workflow.unit.test_follow import FollowCase
 from tests.workflow.unit.test_supplies import QueueCase
 
@@ -60,6 +61,88 @@ class CheckAgain(FollowCase):
         pool = self.study.submit("c", idle_seconds=60)["pool"]
         self.before_reservation(lambda other: other.untag("go", "b.out"), "add")
         self.assertEqual(self.study.add(pool, select="go")["operations"], ["a"])
+
+    def test_run_stale_follows_a_decision_even_after_it_becomes_current(self):
+        self.decide("d", step("a", "one"))
+        self.study.tag("paper", "d.next")
+        cli = self.start("run", "--select", "stale and paper")
+        out, err = cli.communicate(timeout=20)
+        self.assertEqual(cli.returncode, 0, (out, err))
+        report = json.loads(out)
+        self.assertEqual(report["selected"], 1)
+        self.assertEqual(report["ran"], ["d", "a"])
+        self.assertEqual(self.state("a.out"), "current")
+
+    def test_three_rounds_keep_the_selected_name_and_state(self):
+        self.chain()
+        report = self.study.run(select="not-run and name:first.next")
+        self.assertEqual(report["selected"], 1)
+        self.assertEqual(set(report["ran"]), {"first", "a", "second", "b"})
+        self.assertEqual(self.state("b.out"), "current")
+
+    def test_second_round_checks_tags_but_does_not_pick_up_other_work(self):
+        s = self.study
+        for i in range(4):
+            self.decide(f"d{i}", step(f"a{i}", x=i))
+        s.tag("go", "d0.next", "d1.next", "d2.next")
+        register = s.batches.register
+        changed = False
+
+        def reserve(*args, **kwargs):
+            nonlocal changed
+            if not changed and "a0" in s.records.ops:
+                changed = True
+                with on("writer"), open_study(self.root) as other, other.edit():
+                    other.untag("go", "d1.next")
+                    other.tag("mine", "d2.next", hide=True)
+                    other.tag("go", "d3.next")
+            return register(*args, **kwargs)
+
+        with patch.object(s.batches, "register", reserve):
+            report = s.run(select="go and stale")
+        self.assertTrue(changed)
+        self.assertEqual(set(report["ran"]), {"d0", "d1", "d2", "a0"})
+        self.assertEqual(self.state("a0.out"), "current")
+
+    def test_selection_counts_reuse_before_it_changes_the_state(self):
+        s = self.study
+        self.copy("a", "one")
+        s.run()
+        self.script("sbatch", "echo 11")
+        self.script("squeue", "echo 11 RUNNING")
+        self.copy("b", s.value("two", 2))
+        pool = s.submit("b", idle_seconds=60)["pool"]
+        for command in (s.run, s.submit, lambda **kw: s.add(pool, **kw)):
+            with self.subTest(command=command):
+                s.value("one", 3)
+                s.run("a")
+                s.value("one", 1)
+                result = command(select="stale and name:a.out")
+                self.assertEqual(result["selected"], 1)
+                self.assertEqual(result["reused"], ["a.out"])
+
+    def test_sizing_another_command_cannot_hide_a_tag_change_before_reuse(self):
+        s = self.study
+        self.copy("a", "one")
+        s.run()
+        s.value("one", 2)
+        s.run()
+        s.value("one", 1)
+        self.copy("b", s.value("three", 3))
+        s.tag("go", "a.out", "b.out")
+        requests = submission.requests
+
+        def size(*args, **kwargs):
+            with on("writer"), open_study(self.root) as other:
+                other.untag("go", "b.out")
+            return requests(*args, **kwargs)
+
+        with patch.object(submission, "requests", size):
+            report = s.submit(select="go and stale")
+        self.assertIsNone(report["pool"])
+        self.assertEqual(report["reused"], ["a.out"])
+        self.assertEqual(report["selected"], 1)
+        self.assertEqual(self.state("b.out"), "not run")
 
     def test_unavailable_program_at_reservation_does_not_stop_independent_steps(self):
         s = self.study
@@ -126,6 +209,73 @@ class CheckAgain(FollowCase):
             self.follow("a")
         self.assertIn(pool, self.study.batches.unreported())
         self.assertFalse(self.study.batches.defer)
+
+    def test_a_retry_that_finished_no_longer_warns_about_the_interruption(self):
+        self.copy("a", "one")
+        self.lost_job("a")
+        report = self.follow("a", idle_seconds=0)
+        self.assertEqual(report["ran"], ["a"])
+        self.assertFalse(report.get("warnings"))
+
+    def test_a_restart_uses_its_idle_pool_and_reports_only_matching_interruptions(self):
+        s = self.study
+        self.copy("a", "one")
+        self.copy("b", s.value("two", 2))
+        self.copy("other", s.value("three", 3))
+        lost = self.lost_job("a", "other")
+        s.batches.defer = True
+        s.collect(lost)
+        s.batches.defer = False
+        idle = s.submit("b", idle_seconds=30)["pool"]
+        s.batches.state.update(idle, follower=["a.out"])
+        report = self.follow("a.out", idle_seconds=0)
+        self.assertEqual(self.jobs(), 1)
+        self.assertIn("a", report["ran"])
+        self.assertEqual(report["earlier_interruptions"], {lost: ["a"]})
+        self.assertIn(lost, s.batches.unreported())
+        self.assertIn((lost, "a", "unfinished"), s.batches.state.delivered(lost))
+
+    def test_a_successful_restart_delivers_what_a_refusal_left_unread(self):
+        s = self.study
+        self.copy("a", "one")
+        self.lost_job("a")
+        sbatch = (self.home / "sbatch").read_text()
+        self.script("sbatch", "echo 'sbatch: error: No such partition' >&2; exit 1")
+        with self.assertRaisesRegex(Error, "No such partition"):
+            self.follow("a")
+        unread = s.batches.unreported()
+        self.assertTrue(unread)
+        (self.home / "sbatch").write_text(sbatch)
+        report = self.follow("a", idle_seconds=0)
+        self.assertEqual(report["ran"], ["a"])
+        self.assertEqual(set(report["earlier_interruptions"]), set(unread))
+        self.assertFalse(s.batches.unreported())
+        self.assertTrue(s.run()["succeeded"])
+
+    def test_a_missing_archive_still_reports_an_additions_failure(self):
+        s = self.study
+        self.commands("echo {n:value}; exit 1", 1)
+        self.slow()
+        s.use("slow", name="sl", inputs={"x": "one"}, outputs={"o": "sl.o"})
+        pool = s.submit("sl.o", idle_seconds=1)["pool"]
+        batch = s.add(pool, "o0")["batch"]
+        launch = unattended.Follower._launch
+
+        def collect_elsewhere(follower):
+            launch(follower)
+            if not (self.root / "go-slow").exists():
+                self.go()
+                self.wait_for(lambda: not subprocess.check_output([self.home / "squeue"]))
+                with open_study(self.root) as other:
+                    other.batches.defer = True
+                    other.collect(pool)
+                (s.home / "history" / pool / "report.json").unlink()
+
+        with patch.object(unattended.Follower, "_launch", collect_elsewhere):
+            report = self.follow("sl.o", idle_seconds=0)
+        self.assertTrue(report["succeeded"])
+        self.assertIn(f"w0 failed in batch {batch}", str(report["warnings"]))
+        self.assertIn("cannot be read", str(report["warnings"]))
 
     def test_a_cancelled_pool_can_have_unfinished_work_outside_the_target(self):
         s = self.study
@@ -219,6 +369,40 @@ class Identity(QueueCase):
         self.blip()
         self.script("sbatch", f"echo x >> {self.home}/calls; echo $(wc -l < {self.home}/calls)';cluster'")
         self.assertEqual(self.study.submit("mesh", jobs=2)["jobs"], ["1", "2"])
+
+    def test_the_first_job_without_a_cluster_in_its_reply_retries_the_lookup_once(self):
+        self.blip()
+        pool = self.study.submit("mesh", jobs=2)["pool"]
+        self.assertEqual(self.study.batches.state.active()[pool].cluster, "cluster")
+        self.assertEqual(submission.announced(self.study.batches.path(pool)).cluster, "cluster")
+
+    def test_supplier_lookups_back_off_from_the_end_of_a_slow_or_failed_call(self):
+        s = self.study
+        s.submit("mesh")
+        pool = s.submit("solve")["pool"]
+        log = self.log(pool)
+        def check(seconds):
+            observer = supplies.Suppliers(s.home)
+            now = 0
+
+            def lookup():
+                nonlocal now
+                now += seconds
+
+            with patch.object(supplies, "time") as clock, patch.object(slurm, "cluster", side_effect=lookup) as ask:
+                clock.monotonic.side_effect = lambda: now
+                for _ in range(12):
+                    self.assertFalse(observer.judge(log))
+                    now += 1
+                now = seconds + engine.LEASE - 1
+                self.assertFalse(observer.judge(log))
+                self.assertEqual(ask.call_count, 1)
+                now += 6
+                self.assertFalse(observer.judge(log))
+                self.assertEqual(ask.call_count, 2)
+
+        check(0)
+        check(10)
 
     def test_collect_asks_again_after_a_failed_lookup(self):
         pool = self.study.submit("mesh")["pool"]

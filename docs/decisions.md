@@ -1154,7 +1154,10 @@ On 31 December 2026 we found that an unrelated edit could restart every submissi
 Compare the work again at reservation, including waits, repeated work, decisions
 and the tickets a job needs. Keep the prepared requests when the work is the same.
 A follower uses its usual pause and ten-minute limit if the plan keeps changing.
-For a tag condition, compare what it selects now. For a follower, also check
+For a tag condition, compare what it selects now. Keep the state that selected
+each target once a run starts. Otherwise making a decision current can prevent
+its steps from running at all. Count reuse against the original selection too.
+For a follower, also check
 whether someone just reserved the same work under a different name. Give a
 new attempt its own folder because a network filesystem can keep the old one.
 Record a conflicting job name as soon as the first look ends. Waiting for the

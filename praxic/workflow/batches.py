@@ -1143,6 +1143,13 @@ class Batches:
             warnings.append(warning)
         return warnings
 
+    def interruptions(self, operations):
+        """Unread interruptions of work requested again by a restarted follower."""
+        for pool in self.state.unread():
+            keys = {key for key in self.state.problems(pool) if key[1] in operations and key[2] == "unfinished"}
+            if pending := self._pending(pool, keys):
+                yield pool, pending
+
     def check_retries(self, operations, reports=None):
         """Stop once for an earlier problem with work this call would repeat."""
         if reports is None:
