@@ -247,6 +247,79 @@ class Judging(StudyCase):
         self.assertEqual(self.study.show("no-threads")["reasons"], [
             {"changed": "the Lean statement of no-threads", "used": "True", "now": "False"}])
 
+    def as_before(self, name):
+        """Make the last judgment look like one from before the parts were recorded."""
+        db, run = self.study.records.db, self.study.run_of(name)["id"]
+        facts = json.loads(db.execute("SELECT happened FROM operation WHERE id = ?", (run,)).fetchone()[0])
+        self.assertIsNotNone(facts.pop("judged", None))
+        db.execute("UPDATE operation SET happened = ? WHERE id = ?", (json.dumps(facts), run))
+        self.study.close()
+        self.study = open_study(self.root)
+        self.addCleanup(self.study.close)
+
+    def test_moving_words_between_text_and_lean_is_a_change(self):
+        self.study.run()
+        pairs = [("A\nB", None), ("A", "B"), ("A\nB", "C"), ("A", "B\nC"), ("A\nB\nC", None)]
+        for text, lean in pairs:
+            for other in pairs:
+                with self.subTest(judged=(text, lean), now=other):
+                    self.study.claim("c", text, lean=lean or "")
+                    self.study.judge("c", reasoning="I looked", evidence="difference", who="Ada")
+                    self.study.judge("d", "So D", reasoning="From c", evidence="c", who="Ada")
+                    self.study.claim("c", other[0], lean=other[1] or "")
+                    same = other == (text, lean)
+                    shown = self.study.show("c")
+                    self.assertEqual(shown["state"], "current" if same else "needs review")
+                    if not same:
+                        reason, = shown["reasons"]
+                        what, i = ("text", 0) if other[0] != text else ("Lean statement", 1)
+                        self.assertEqual(reason, {"changed": f"the {what} of c", "used": (text, lean)[i], "now": other[i]})
+                        self.study.confirm("c", who="Bob")
+                        self.assertEqual(self.state("d"), "needs review")
+                        self.assertIn("c", self.study.show("d")["reasons"][0]["changed"])
+                    self.study.confirm("d", who="Bob")
+                    self.assertEqual(self.state("d"), "current")
+
+    def test_repeating_a_judgment_with_only_a_lean_statement_signs_nothing_new(self):
+        for old in (False, True):
+            with self.subTest(old=old):
+                self.study.value("seen", 1)
+                self.study.judge("c", "First\nLast", reasoning="I looked", evidence="seen", who="Ada", lean="1 = 1")
+                self.study.confirm("c", who="Ada")
+                if old:
+                    self.as_before("c")
+                first = self.study.run_of("c")["id"]
+                self.study.claim("c", "First", lean="1 = 1")
+                self.study.value("seen", 2)
+                self.study.judge("c", reasoning="I looked", evidence="seen", who="Ada", lean="1 = 1")
+                self.assertEqual((self.study.run_of("c")["id"], self.state("c")), (first, "needs review"))
+
+    def test_old_judgments_need_review_only_if_their_words_can_be_read_in_two_ways(self):
+        self.study.run()
+        for text, lean, state in (("One", None, "current"), ("One\ntwo", None, "current"), ("One", "1 = 1", "current"),
+                                  ("One\ntwo", "1 = 1", "needs review"), ("One", "1 =\n1", "needs review")):
+            with self.subTest(text=text, lean=lean):
+                self.study.claim("c", text, lean=lean or "")
+                self.study.judge("c", reasoning="I looked", evidence="difference", who="Ada")
+                self.study.confirm("c", who="Ada")
+                self.study.judge("d", "So D", reasoning="From c", evidence="c", who="Ada")
+                self.study.confirm("d", who="Ada")
+                self.as_before("c")
+                self.assertEqual(self.state("c"), state)
+                self.study.judge("c", text, lean=lean, reasoning="I looked", evidence="difference", who="Ada")
+                self.assertEqual(self.state("c"), state)  # a repeated call is no review
+                self.study.confirm("c", who="Ada")
+                self.assertEqual((self.state("c"), self.state("d")), ("current", "current"))
+                self.as_before("d")
+                self.assertEqual(self.state("d"), state)
+
+    def test_checking_lean_claims_opens_no_texts(self):
+        self.study.value("seen", 1)
+        for i in range(5):
+            self.study.judge(f"c{i}", f"Text {i}", lean=f"{i} = {i}", reasoning="r", evidence="seen", who="Ada")
+        with mock.patch.object(type(self.study), "contents", side_effect=AssertionError):
+            self.assertTrue(self.study.check(*(f"c{i}" for i in range(5)))["current"])
+
     def test_judging_other_words_is_a_new_judgment(self):
         self.study.run()
         self.judge()
@@ -294,6 +367,26 @@ class Judging(StudyCase):
             other.confirm("c", who="Ada")
             self.study.import_study(folder, "o")
             self.assertEqual((self.state("o/c"), self.state("o/open")), ("current", "needs review"))
+
+    def test_repeating_an_imported_judgment_is_no_new_look(self):
+        with tempfile.TemporaryDirectory() as folder, open_study(folder, create=True) as other:
+            other.value("seen", 1)
+            other.judge("c", "It holds", reasoning="saw it", evidence="seen", who="Ada")
+            self.study.import_study(folder, "o")
+            first = self.study.run_of("o/c")["id"]
+
+            def again(**changes):
+                self.study.judge(**{"claim": "o/c", "text": "It holds", "reasoning": "saw it", "evidence": "o/seen",
+                                    "who": "Ada", **changes})
+                return self.study.run_of("o/c")["id"], self.state("o/c")
+
+            self.assertEqual(again(), (first, "current"))
+            self.study.value("o/seen", 2)
+            self.assertEqual(again(), (first, "needs review"))
+            self.study.value("also", 1)
+            run, state = again(evidence=["o/seen", "also"])
+            self.assertNotEqual(run, first)
+            self.assertEqual(state, "current")
 
     def test_judgments_of_earlier_formats_say_what_was_judged(self):
         self.study.run()

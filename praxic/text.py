@@ -52,6 +52,9 @@ def reason_line(reason):
         if reason["which_is"] == "failed":
             return f"{reason['rests_on']} failed"
         return f"rests on {reason['rests_on']}, which is {reason['which_is']}"
+    if "unclear" in reason:
+        return (f"an old record does not say which words of {reason['unclear']} were its text "
+                "and which its Lean statement. Look at both again")
     if "used" in reason:
         then, now = ("nothing" if v is None else _short(v, 300) for v in (reason["used"], reason["now"]))
         return f"{reason['changed']} was {then}, now {now}"

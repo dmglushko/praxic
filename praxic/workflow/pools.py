@@ -10,6 +10,14 @@ from ..store import Error
 from . import engine, slurm
 from .state import Record
 
+DISPUTES = "disputes"  # among the outcomes of a pool, next to its slots
+
+
+def with_disputes(outcomes, disputes):
+    """How the database and the workers get to know both."""
+    rest = {slot: state for slot, state in outcomes.items() if slot != DISPUTES}
+    return {**rest, DISPUTES: disputes} if disputes else rest
+
 
 class Slot(NamedTuple):
     lifetime: str
@@ -59,6 +67,7 @@ class Pool:
     def __init__(self, batch, manifest, departed=(), record=None, *, confirmed=False):
         record = record or Record()
         self.batch = batch
+        self.record = record
         self.departed = departed
         self.confirmed = confirmed
         self.problem = None
@@ -66,7 +75,6 @@ class Pool:
         self.runner = ""
         self.jobs = {}
         self.outcomes = {}
-        self.renamed = {}  # {slot: what Slurm calls its job, instead of our name}
         self.changes = {}  # what a poll found out about the submission
         self.workers = defaultdict(list)
         self.owner = manifest.get("owner")
@@ -74,7 +82,8 @@ class Pool:
         self.ids = list(record.jobs or ())
         self.known = record.jobs is not None
         self.request = record.request or {}
-        self.saved = record.outcomes
+        self.saved = {slot: state for slot, state in record.outcomes.items() if slot != DISPUTES}
+        self.disputes = record.outcomes.get(DISPUTES, {})  # {job: its other name}, see slurm.Scheduler
         self.submitting = submitting(record)
         self.pending = None
         if self.request and "refused" not in self.request and self.request["slot"] == len(self.ids):
@@ -134,19 +143,15 @@ class Pool:
 
     def _job(self, i, job, scheduler):
         """A missing ID is a gap unless submission positively stopped before that slot."""
-        live, name = {}, slurm.job_name(self.batch, i)
-        if scheduler and job and (other := scheduler.other_name(job, name)) is not None:
-            self.renamed[i] = other
+        name, queued = slurm.job_name(self.batch, i), None
+        if job in self.disputes:
             scheduler = None  # it knows some job with this number, but nothing about ours
         if scheduler:
-            if job:
-                live = scheduler.live.get(job, {})
-            else:
-                # A known live job by name must also veto --confirm-ended.
-                for match in scheduler.names.get(name, ()):
-                    live.update(scheduler.live.get(match, {}))
-        self.jobs.update(live)
-        queued = next(iter(live.values()), None)
+            for match in [job] if job else scheduler.names.get(name, ()):
+                live = scheduler.live.get(match, {})
+                queued = queued or next(iter(live.values()), None)
+                if job or scheduler.labels[match] == {name}:
+                    self.jobs.update(live)  # these can be cancelled
         if job:
             state = scheduler.outcomes.get(job) if scheduler else None
             if state and state.partition(" ")[0] not in slurm.ENDED:
@@ -166,16 +171,21 @@ class Pool:
             return queued, "refused " + self.request["reason"], None
         return queued, "not submitted", None
 
-    def resolve(self, scheduler=None, *, recover=False, collecting=False):
-        if scheduler and scheduler.error:
-            self.problem = self.unchecked = scheduler.error
-        if recover and scheduler and self.pending and not self.problem and not self.elsewhere:
+    def recover(self, scheduler):
+        """Look for the number of a job whose reply was lost."""
+        if self.pending and not self.problem and not scheduler.error and not self.elsewhere:
             job = scheduler.recover(self.batch, self.pending, confirm=self.confirmed)
             if job and job not in self.ids:
                 self.ids.append(job)
                 self.changes["jobs"] = self.ids
                 self.pending = None
-        self.slots, self.renamed = [], {}
+
+    def resolve(self, scheduler=None, *, collecting=False):
+        if scheduler:
+            self.disputes = scheduler.disputes(self.batch, self.ids, self.disputes)
+            if scheduler.error:
+                self.problem = self.unchecked = scheduler.error
+        self.slots = []
         remembered = {}
         count = len(self.sizes) or 1
         if self.owner:
@@ -205,7 +215,7 @@ class Pool:
         if self.confirmed and self.running:
             raise Error(f"Batch {self.batch.name} still has active or unconfirmed jobs.{self.runner}")
         if scheduler and not self.problem and remembered != self.saved and not self.unknown:
-            self.changes["outcomes"] = remembered
+            self.changes["outcomes"] = with_disputes(remembered, self.disputes)
         return self
 
     @property
@@ -227,7 +237,8 @@ class Pool:
         others = "".join(
             f"Slurm now calls job {self.ids[i]} {other!r}, not {slurm.job_name(self.batch, i)!r}. Its number was "
             "reused or someone renamed it, so Praxic neither cancels it nor relies on its state. "
-            for i, other in self.renamed.items() if self.slots[i].lifetime == "unknown")
+            for i, slot in enumerate(self.slots) if slot.lifetime == "unknown"
+            and i < len(self.ids) and (other := self.disputes.get(self.ids[i])) is not None)
         check = "Check squeue and sacct for jobs still working" if not self.owner else "Check the launcher and runner"
         return (f"Worker status unknown for pool {self.batch.name}: {', '.join(issues)}. "
                 f"{others}{check} and retry when files are visible. Only after verifying all work has stopped, "
@@ -236,7 +247,7 @@ class Pool:
     @property
     def reachable(self):
         """The jobs that can be cancelled by number, even if the queue does not answer."""
-        return [job for i, job in enumerate(self.ids) if i not in self.renamed]
+        return [job for job in self.ids if job not in self.disputes]
 
     def require_known(self):
         if issue := self.unknown:
@@ -263,16 +274,36 @@ def submitting(record):
     return engine._running(process) is not False
 
 
+def check_numbers(queue, state, batch, ids, record, *, confirmed):
+    """Save which numbers are disputed before anything can fail, and then refuse to confirm over active work."""
+    live = None
+    if confirmed:
+        try:
+            queue.refuse_live(batch, ids)
+        except Error as exc:
+            live = exc
+    outcomes = with_disputes(record.outcomes, queue.disputes(batch, ids, record.outcomes.get(DISPUTES, {})))
+    if outcomes != record.outcomes:
+        state.update(batch.name, outcomes=outcomes)
+    if live:
+        raise live
+
+
 def poll(pools, state, *, collecting=False):
     """Check all selected jobs before importing or moving any batch."""
     scheduled = {p for p in pools if not p.owner and not p.submitting
                  and (p.problem or p.ids or p.pending or not p.known)}
     queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
+    for pool in scheduled:  # the answer for one pool can contradict what we know about another
+        pool.recover(queue)
     for pool in pools:
-        pool.resolve(queue if pool in scheduled else None, recover=True, collecting=collecting)
+        if pool in scheduled:
+            check_numbers(queue, state, pool.batch, pool.ids, pool.record, confirmed=pool.confirmed)
+        pool.resolve(queue if pool in scheduled else None, collecting=collecting)
         if pool.changes:
             state.update(pool.batch.name, **pool.changes)
         if pool.known and pool.sizes and not (pool.submitting or pool.elsewhere or pool.problem):
-            slurm.announce(pool.batch, pool.ids, pool.request, pool.changes.get("outcomes", pool.saved))
+            slurm.announce(pool.batch, pool.ids, pool.request,
+                           pool.changes.get("outcomes", with_disputes(pool.saved, pool.disputes)))
         if pool.problem and not pool.confirmed:
             raise Error(pool.unknown or pool.problem)

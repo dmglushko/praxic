@@ -369,7 +369,8 @@ for others, pass `--proves THEOREM=CLAIM` to `praxic prove`. Use
 `--import MODULE` on `praxic export` when `Praxic.lean` needs your own
 definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
-whether the Lean statement matches the prose. It quotes both. A proof is `out of
+whether the Lean statement matches the prose. It quotes both, and what each exported
+claim in the theorem stands for. A proof is `out of
 date` once the claim says something else, and a judgment of `meaning:CLAIM` needs
 review once `prove` finds that either statement changed. Export numbers instead of typing
 them by hand so their origin stays tracked. Exporting `convergence:/error`
@@ -578,13 +579,15 @@ before submitting.
 - Slurm uses job numbers again. If the queue or accounting gives your job's number
   another name, `collect` and `cancel` report both names. Praxic then neither cancels that
   job nor takes its state for yours, and keeps the work reserved unless the worker
-  itself reported its end. The same happens if you rename a job. A cancelled
+  itself reported its end. The same happens if you rename a job. Praxic remembers this
+  until Slurm lists the number with only your job's name again. A cancelled
   worker still stops by itself. Check who owns the job (`sacct -D -j NUMBER` also
   lists earlier jobs with that number) before you use `scancel` or `--confirm-ended`.
 - After an interruption or ambiguous reply, look up the `unconfirmed` name
   in `squeue` and `sacct`, then retry `collect`. If no job can still run,
   `praxic collect POOL --confirm-ended` overrides missing or stale accounting.
-  A live queue entry or local process still blocks it.
+  A local process or a live queue entry under one of your numbers or names still blocks it,
+  whoever it belongs to. So does active accounting while the queue does not answer.
 
 ### Using modules
 

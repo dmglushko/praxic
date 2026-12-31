@@ -145,5 +145,6 @@ other inputs. That is all the history there is.
 A result is up to date if its run matches the present recipe and inputs, apart
 from ignored ones, and everything above it is up to date. A run of a judgment or proof
 also has the digest of the claim, text and Lean statement together, and must
-match that too. This is computed when
+match that too. Its entry `judged` tells the text from the Lean statement, for
+the claim and for the claims among its inputs. Older runs have no such entry. This is computed when
 asked. No edit has to mark anything, and undoing an edit restores the state.

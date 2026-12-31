@@ -336,47 +336,55 @@ def submit(batch, slots, known, state):
     return known
 
 
-def active_jobs(batch):
-    """Jobs of this pool that accounting still lists as active, by name. For when the queue is silent."""
-    prefix, date = job_name(batch, 0), batch.name[:8]
-    _, states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
-                       name=lambda label: label == prefix or label.startswith(prefix + "-"))
-    return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
+def _is_active(state):
+    return state.partition(" ")[0] not in ENDED
 
 
-def _sacct(option, value, *, name=None, timeout=60):
-    """({job: its names}, {job: its full state}) A terminal row cannot erase an active one.
-
-    Only the states are limited to jobs with a certain name.
-    """
-    labels, states = {}, {}
+def _sacct(option, value, *, timeout=60):
+    """{job: {name: full state}} A terminal row cannot erase an active one."""
+    found = {}
     try:
         listing = _call("sacct", "-nP", "-X", option, value, "-o", "JobIDRaw,JobName,State", timeout=timeout)
     except (Error, OSError):
-        return labels, states
+        return found
     for line in listing.splitlines():
         job, _, rest = line.partition("|")
-        label, mark, state = rest.rpartition("|")  # someone's job name can contain the separator
+        name, mark, state = rest.rpartition("|")  # someone's job name can contain the separator
         if not mark or not job.isdigit():  # a step like 48.batch has a name of its own
             continue
-        labels.setdefault(job, set()).add(label)
-        if state and (name is None or name(label)) and (job not in states or states[job].partition(" ")[0] in ENDED):
-            states[job] = state
-    return labels, states
+        states = found.setdefault(job, {})
+        known = states.setdefault(name, state)
+        if state and not (known and _is_active(known)):
+            states[name] = state
+    return found
 
 
 class Scheduler:
-    """One queue snapshot for all selected pools, including array components."""
+    """All that Slurm says during one command, for all selected pools.
+
+    Two questions have separate answers here. Is a job ours? A number counts as ours only
+    while every name that Slurm gives for it is the one we chose. After another name it stays
+    disputed, also in later commands, until Slurm gives only our name for it again. We neither
+    cancel a disputed number nor rely on its state. See ``disputes``.
+
+    Is anything still active? Whatever runs under one of our numbers or names forbids
+    ``--confirm-ended``, whoever it belongs to. See ``refuse_live``.
+
+    So make every query before the first decision.
+    """
 
     def __init__(self, ids, *, timeout=60):
-        self.live, self.outcomes, self.names = {}, {}, {}
-        self.labels = {}  # {job: what Slurm calls it}, as far as it says so
+        self.live = {}  # {job: {full ID: state}} in the queue, with array and other components
+        self.names = {}  # {name: jobs} in the queue
+        self.labels = {}  # {job: every name that Slurm gave for it}
+        self.outcomes = {}  # {job: state} of jobs that are not in the queue
         self.error = None
+        self._timeout = timeout
+        self._queued = set()
         try:
             listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
         except (Error, OSError) as exc:
             self.error, listed = str(exc), ""
-        missing = set(ids)
         for line in listed.splitlines():
             if not line.strip():
                 continue
@@ -388,7 +396,7 @@ class Scheduler:
                 self.error = f"Unexpected reply from squeue: {line!r}"
                 continue
             job, state, *name = fields
-            missing.discard(parent)
+            self._queued.add(parent)
             if name:
                 self.names.setdefault(name[0], set()).add(parent)
                 self.labels.setdefault(parent, set()).add(name[0])
@@ -396,33 +404,68 @@ class Scheduler:
                 self.live.setdefault(parent, {})[job] = state
             elif job == parent:
                 self.outcomes[parent] = state
-        if missing:
-            labels, states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
-            for job in missing & labels.keys():
-                self.labels[job] = labels[job]
-            self.outcomes.update({job: states[job] for job in missing & states.keys()})
+        if missing := set(ids) - self._queued:
+            self._account("-j", ",".join(sorted(missing)))
 
-    def other_name(self, job, name):
-        """What else Slurm calls a job that we named, or None.
+    def _account(self, option, value):
+        """Ask accounting, and add the answer to what we know."""
+        found = _sacct(option, value, timeout=self._timeout)
+        for job, states in found.items():
+            self.labels.setdefault(job, set()).update(states)
+            if job in self._queued:
+                continue  # the queue knows better
+            for state in filter(None, states.values()):
+                if not _is_active(self.outcomes.get(job, "COMPLETED")):
+                    self.outcomes[job] = state
+        return found
 
-        Slurm uses numbers again, and users rename jobs. Both look the same, also if only
-        one of two records differs. So such a record says nothing about our job.
+    def _account_since(self, batch):
+        date = batch.name[:8]
+        return self._account("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}")
+
+    def disputes(self, batch, ids, before):
+        """{job: its other name} for the numbers of a pool that may belong to another job.
+
+        Slurm uses numbers again, and users rename jobs. Both look the same. An answer
+        without the number, or without a name, does not settle an earlier dispute.
         """
-        return min(self.labels.get(job, set()) - {name}, default=None)
+        found = {}
+        for slot, job in enumerate(ids):
+            others = self.labels.get(job, set()) - {job_name(batch, slot)}
+            if others:
+                found[job] = min(others)
+            elif job in before and job not in self.labels:
+                found[job] = before[job]
+        return found
+
+    def refuse_live(self, batch, ids):
+        """Raise if anything that could be ours is active. Accounting can lag, so ask it only without a queue."""
+        if self.error:
+            self._account_since(batch)
+        prefix = job_name(batch, 0)
+        ours = {job for job, names in self.labels.items()
+                if any(name == prefix or name.startswith(prefix + "-") for name in names)} | set(ids)
+        live = ours & self.live.keys()
+        if self.error:
+            live |= {job for job in ours & self.outcomes.keys() if _is_active(self.outcomes[job])}
+        if live:
+            others = self.disputes(batch, ids, {})
+            jobs = ", ".join(f"{job} (now called {others[job]!r})" if job in others else job for job in sorted(live))
+            raise Error(f"Pool {batch.name} still has active jobs: {jobs}")
+        if self.live.keys() - set().union(*self.names.values()):
+            raise Error(f"Cannot rule out active jobs for pool {batch.name}. Check squeue for job names")
 
     def recover(self, batch, name, *, confirm):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
-        matches = self.names.get(name)
-        if matches:
-            return next(iter(matches)) if len(matches) == 1 else None
-        date = batch.name[:8]
-        labels, found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
-        found = {job: state for job, state in found.items() if labels[job] == {name}}
-        if confirm and self.live.keys() & found.keys():
-            raise Error(f"Batch {batch.name} still has active jobs matching {name}")
-        if len(found) == 1 and (confirm or next(iter(found.values())).partition(" ")[0] in ENDED):
-            self.outcomes.update(found)
-            return next(iter(found))
+        queued = self.names.get(name)
+        found = queued or [job for job, states in self._account_since(batch).items() if states.get(name)]
+        if len(found) != 1:
+            return None
+        job, = found
+        if self.labels[job] != {name}:
+            return None
+        # Accounting can lag. Only a person can say that a job has ended which it calls active.
+        return job if queued or confirm or not _is_active(self.outcomes.get(job, "RUNNING")) else None
 
 
 def waiting(manifest, operations, rows):

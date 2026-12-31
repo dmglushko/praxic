@@ -41,7 +41,19 @@ words other than those judged before. A correction of a typo also needs a
 `confirm`, because Praxic cannot tell which words matter. We rejected storing the
 words a second time, and marking all older judgments as unknown.
 
-The assumption `meaning:CLAIM` of a proof now quotes the theorem and the claim. Before, whoever
+That digest is of the text and the Lean statement joined by a line break. So the last line of
+the text could move into the statement unnoticed, and a guess about the border could
+take a repeated call for new words. A judgment or proof now also records the digest of
+the text and the Lean statement of each claim it is about. It is one more entry in the facts of
+the run, so the format stays the same and commands that read a claim get the same bytes.
+For an older record, words that fit several pairs of text and statement ask for a review. That is the case if the
+text or the statement has more than one line. If both have one line, we assume
+that they were judged as they are, because otherwise every older claim with a Lean statement would need
+a review. A repeated `judge` call that fits any reading signs nothing.
+
+The assumption `meaning:CLAIM` of a proof now quotes the theorem, the claim and its Lean statement.
+It also quotes every exported claim that the type of the theorem names, because
+`Praxic.bound` keeps its name when the statement behind it changes. Before, whoever
 judged it stayed responsible for whatever the two said later. A judged one in an
 existing study needs review once, at the next `prove`, because the old text does
 not say which words were read. One that nobody judged stays an assumption.

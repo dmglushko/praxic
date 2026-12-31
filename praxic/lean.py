@@ -398,6 +398,29 @@ class _Recorder:
                 return source, True
         return self.study.claim(name, theorem["type"]), False
 
+    def _meaning(self, theorem, row):
+        """All the words that someone vouches for who judges what a theorem says about a claim.
+
+        The type can name an exported claim, also through a definition. The name stays when
+        the statement behind it changes, so quote the statement.
+        """
+        rows = {f"{MODULE}.{alias}": self.study.data(source) for alias, source in self.names.items()}
+        todo, seen, quoted = re.findall(r"[^\s(){}\[\]⟨⟩,:]+", theorem["type"]), set(), {}
+        while todo:
+            name = todo.pop()
+            if name in seen or name not in self.known or self.known[name]["category"] != "definition":
+                continue
+            seen.add(name)
+            todo += self.known[name]["uses"]
+            if (source := rows.get(name)) and source["kind"] == "claim" and source["lean"]:
+                quoted[name] = source
+        lines = [f"The Lean theorem {theorem['name']} : {theorem['type']} says what is meant by "
+                 f"{row['name']!r}: {self.study.contents(row)}"]
+        if row["lean"] and row["name"] not in {source["name"] for source in quoted.values()}:
+            lines.append(f"The Lean statement of {row['name']!r} is {row['lean']}")
+        lines += [f"In it, {name} stands for {source['lean']}" for name, source in sorted(quoted.items())]
+        return "\n".join(lines)
+
     def theorem(self, theorem):
         study, name = self.study, theorem["name"]
         claim, stated = self._target(theorem)
@@ -416,9 +439,7 @@ class _Recorder:
                 inputs[used] = study.claim(used, f"The Lean axiom {used}")
         if stated:
             meaning = f"meaning:{claim}"
-            # With both statements, so that whoever judges this has judged these words.
-            study.claim(meaning, f"The Lean theorem {name} : {theorem['type']} says what is meant by "
-                                 f"{claim!r}: {study.contents(row)}", about="")
+            study.claim(meaning, self._meaning(theorem, row), about="")
             inputs[meaning] = meaning
         maker = study.producer(claim)
         same = study.records.ops.get(f"lean:{name}")
@@ -444,7 +465,8 @@ class _Recorder:
             i for i in inputs if i == f"meaning:{claim}" or i in self.known or i in theorem["axioms"]
         ]
         facts = {**self.facts, "stated": stated, "introduced": introduced, "theorem": name, "statement": theorem["type"],
-                 "standard_axioms": sorted(STANDARD & set(theorem["axioms"]))}
+                 "standard_axioms": sorted(STANDARD & set(theorem["axioms"])),
+                 "judged": study.judged(claim, study.inputs(op))}
         run = study.record("lean", used, {"claim": study._keep(study.data(claim))}, facts)
         study.bind(claim, run)
         return {"claim": claim, "uses": [i for i in inputs if i not in files]}

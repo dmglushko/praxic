@@ -1100,12 +1100,17 @@ class Graph:
     def bind(self, data, run, because=None):
         self.records.put_data(data, run=run, because=because or {})
 
-    def digest_of(self, row):
-        """The digest of the current bytes, or None if there are none yet."""
+    def digest_of(self, row, text=None):
+        """The digest of the current bytes, or None if there are none yet.
+
+        ``text`` saves reading the text of a claim again.
+        """
         if row["path"]:
             return self._file_digest(row)
         if row["kind"] == "claim" and row["lean"]:  # its formal statement counts too
-            text = self.contents(row)
+            # A command that gets the claim sees both like this. What a judgment or a proof
+            # was about needs more, because this does not show where the statement starts.
+            text = text or self.contents(row)
             return text and digest(f"{text}\n{row['lean']}")
         if row["content"]:
             return row["content"]
@@ -1166,6 +1171,7 @@ class Graph:
             found.append({"changed": "command"})
         links = links or Links(self)
         own = self.own_names(op)
+        judged = run["facts"].get("judged")  # see judged()
         for edge in links.edges(key):
             ports.add(edge.port)
             if edge.ignored:
@@ -1176,34 +1182,61 @@ class Graph:
                 found.append({"changed": edge.input, "used": self._show_digest(used), "now": self._show_digest(now)})
             elif name != old and run["recipe"] == recipe:  # else the template changed what counts
                 found.append({"changed": f"the file name of {edge.input}", "used": old, "now": name})
+            elif op["kind"] != "execute" and (source := self.records.data[edge.input])["kind"] == "claim":
+                then = judged["inputs"].get(edge.port) if judged else None
+                if judged and then != (source["lean"] or None):
+                    found.append({"changed": f"the Lean statement of {edge.input}", "used": then,
+                                  "now": source["lean"] or None})
+                elif not judged and self._unclear(source, links):
+                    found.append({"unclear": edge.input})
         found += [{"changed": p, "now": "no longer an input"} for p in run["inputs"].keys() - ports]
         row = self.records.data[key]
-        if row["kind"] == "claim" and links.digest(key) != run["digest"]:
-            found.insert(0, self._reworded(row, run["digest"]))
+        if row["kind"] == "claim":
+            if judged:
+                same = (judged["text"], judged["lean"]) == (row["content"], row["lean"] or None)
+            else:
+                same = links.digest(key) == run["digest"]
+            if not same:
+                found.insert(0, self._reworded(row, run))
+            elif not judged and self._unclear(row, links):
+                found.insert(0, {"unclear": key})
         return found
 
-    def _judged_words(self, row, judged):
-        """(text, Lean statement) that someone judged or proved, from the digest of both.
+    def judged(self, claim, inputs):
+        """What a judgment or a proof keeps to tell the text of each claim from its Lean statement.
 
-        They are stored as one text. The present words tell where the statement starts.
+        The digests in its inputs and outputs are of both together, in studies of every format.
         """
-        words = self.contents({"content": judged})
-        if words is None or not row["lean"]:
-            return words, None
-        text = self.contents(row)
-        if text is not None and words.startswith(f"{text}\n"):
-            return text, words[len(text) + 1:]
-        if words.endswith(f"\n{row['lean']}"):
-            return words.removesuffix(f"\n{row['lean']}"), row["lean"]
-        return words, None
+        row = self.records.data[claim]
+        return {"text": row["content"], "lean": row["lean"] or None,
+                "inputs": {port: one["lean"] for port, one in inputs.items() if one["kind"] == "claim" and one["lean"]}}
 
-    def _reworded(self, row, judged):
+    @staticmethod
+    def _unclear(row, links):
+        """Whether an old record of these words also fits another text with another Lean statement."""
+        return bool(row["lean"]) and "\n" in row["lean"] + (links.text(row) or "")
+
+    def _readings(self, run):
+        """Every (text, Lean statement) that someone may have judged or proved. Old records can allow several."""
+        words = self.contents({"content": run["digest"]})
+        if words is None:
+            return []
+        if judged := run["facts"].get("judged"):
+            lean = judged["lean"]
+            return [(words.removesuffix(f"\n{lean}") if lean else words, lean)]
+        lines = words.split("\n")
+        return [(words, None), *(("\n".join(lines[:i]), "\n".join(lines[i:])) for i in range(1, len(lines)))]
+
+    def _reworded(self, row, run):
         """How a claim differs from what someone judged or proved."""
-        text, lean = self._judged_words(row, judged)
-        if text is not None and text == self.contents(row):
-            return {"changed": f"the Lean statement of {row['name']}", "used": lean, "now": row["lean"]}
-        return {"changed": f"the text of {row['name']}", "used": judged[:12] if text is None else text,
-                "now": self.contents(row)}
+        text, lean = self.contents(row), row["lean"] or None
+        readings = self._readings(run)
+        if len(readings) > 1 and lean:  # show the one that differs least
+            readings.sort(key=lambda one: (one[0] != text, one[1] != lean))
+        then = readings[0] if readings else (run["digest"][:12], None)
+        if then[0] == text:
+            return {"changed": f"the Lean statement of {row['name']}", "used": then[1], "now": lean}
+        return {"changed": f"the text of {row['name']}", "used": then[0], "now": text}
 
     def file_names(self, op):
         """{port: file name} that a command sees for each input it gets as a path.

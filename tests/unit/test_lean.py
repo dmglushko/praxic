@@ -150,6 +150,39 @@ theorem goal : accurate := by unfold accurate; have := error_eq; grind
         s.lean_check("proof")
         self.assertEqual(s.show("meaning:fine")["state"], "needs review")
 
+    def test_the_meaning_shows_what_an_exported_name_stands_for(self):
+        s = self.study
+        s.claim("c", "One is positive", lean="1 > 0")
+        s.claim("other", "Two is positive", lean="2 > 0")
+        s.lean_export("proof", {"bound": "c", "other": "other"})
+        self.write("proof/Main.lean", "import Praxic\ntheorem t : Praxic.bound := by unfold Praxic.bound; decide\n")
+        s.lean_check("proof")
+        s.judge("meaning:c", reasoning="Read both", evidence="error", who="Ada")
+        s.lean_check("proof")
+        self.assertEqual((self.state("meaning:c"), self.state("c")), ("current", "current"))
+        self.assertIn("1 > 0", s.show("meaning:c")["contents"])
+        s.claim("c", "One is positive", lean="1 = 1")
+        s.lean_check("proof")
+        self.assertEqual((self.state("meaning:c"), self.state("c")), ("needs review", "waiting"))
+        s.confirm("meaning:c", who="Ada")
+        # Another exported claim in the statement counts as well.
+        self.write("proof/Main.lean", "import Praxic\ntheorem t : Praxic.bound ∧ Praxic.other := by unfold Praxic.bound Praxic.other; decide\n")
+        s.lean_check("proof", proves={"t": "c"})
+        s.confirm("meaning:c", who="Ada")
+        s.claim("other", "Two is positive", lean="2 = 2")
+        s.lean_check("proof")
+        self.assertEqual(self.state("meaning:c"), "needs review")
+
+    def test_a_proof_notices_words_that_move_between_text_and_lean(self):
+        s = self.study
+        s.claim("c", "One\n1 = 1", lean="∧ True")
+        self.write("proof/Main.lean", "theorem t : 1 = 1 ∧ True := by decide\n")
+        s.lean_check("proof", proves={"t": "c"})
+        before = s.show("c")["reasons"]
+        s.claim("c", "One", lean="1 = 1\n∧ True")
+        self.assertNotEqual(s.show("c")["reasons"], before)
+        self.assertEqual((self.state("c"), s.show("c")["reasons"][0]["changed"]), ("out of date", "the text of c"))
+
     def test_a_claim_cannot_prove_itself(self):
         self.write("proof/Main.lean",
                    "import Praxic\ntheorem t : Praxic.accurate := Praxic.accurate_holds\n")

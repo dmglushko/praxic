@@ -29,7 +29,9 @@ class Record(NamedTuple):
     submitter: dict | None = None  # the process that calls sbatch, until it is done
     jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
     request: dict | None = None  # the sbatch call that got no clean reply
-    outcomes: dict = {}  # {slot: final Slurm state}, because Slurm forgets old jobs
+    # {slot: final Slurm state}, because Slurm forgets old jobs. Also "disputes", {job: its other
+    # name} for numbers that may belong to another job by now, see slurm.Scheduler.
+    outcomes: dict = {}
     batches: dict = {}
 
     @property

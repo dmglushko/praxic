@@ -66,13 +66,27 @@ its name is exactly the one Praxic gave. A shortened name, a name for another
 slot, an empty one, or two records that disagree are no match. We ask `sacct` for full names,
 and array elements keep the name while steps are not asked for, so no rule for suffixes is needed.
 
-A record with another name is treated as if Slurm had forgotten the job. It cannot
-end the job or have it cancelled, and it does not undo a worker's own report that it ended.
-It cannot be told apart from a job that the user renamed, so the report
-gives both names. Confirmation with `--confirm-ended` works, except while the queue shows
-that number as active, or while only accounting answers and says so.
-A queue line without any name still counts. Revisit if Slurm
-supplies an identifier that survives renaming.
+The rule is in `slurm.Scheduler`. A number counts as ours only while every name that Slurm
+gives for it is ours. After another name it stays disputed, also in later commands: it cannot end the
+job or have it cancelled, but a worker's own report that it ended still counts. The number is
+trusted again once an answer lists it with only our name. An answer without the
+number or without a name does not settle it. A renamed job looks the same, so the report
+gives both names.
+
+At first the dispute lasted for one look. Then an outage made `cancel` stop job 48 by number,
+right after `collect` had seen that it was `office`. Within one command, the search for a lost
+number could contradict an earlier answer that had already been acted on. So all
+queries come before the first decision, and disputes are saved with the outcomes of the pool,
+which needs no new study format. A number that never had another name can still
+be cancelled while nothing answers.
+
+"Is it ours?" and "is something active?" are separate questions. Whatever is active under one
+of our numbers or names forbids `--confirm-ended`, whoever it belongs to. Every look at Slurm during
+the confirmation checks that, because a job can appear between two looks. Accounting can lag, so what it
+calls active counts here only if the queue does not answer. A number of which only some array
+elements have our name is disputed as a whole, because Praxic submits no arrays.
+A queue line without any name still counts as ours if the number was never disputed.
+Revisit if Slurm supplies an identifier that survives renaming.
 
 ## R34. Pin the worker and its batch format (2026-12-27)
 

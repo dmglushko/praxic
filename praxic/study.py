@@ -493,7 +493,7 @@ class Study(Graph):
                 and before["facts"].get("who") == who
                 and before["inputs"].keys() == op["inputs"].keys()
                 and before["inputs"]["reasoning"] == digest(reasoning)
-                and self._repeats(claim, before["digest"], text, lean)):
+                and self._repeats(claim, before, text, lean)):
             return None
         try:
             self._record_judgment(self._operation(op["name"]), claim, who)
@@ -520,22 +520,24 @@ class Study(Graph):
         for item in self._targets(evidence):
             # A leading colon cannot occur in a data name.
             inputs[":evidence" if item == "reasoning" else item] = item
+        if prev and prev["inputs"].get("reasoning") == why and set(prev["inputs"].values()) == set(inputs.values()):
+            inputs = prev["inputs"]  # an imported judgment keeps the names of its inputs
         outputs = {"claim": claim}
         op = self._connect(name, "judgment", inputs, outputs)
         if prev is None or prev["inputs"] != inputs or prev["outputs"] != outputs:
             self._require_acyclic([claim])
         return before, op
 
-    def _repeats(self, claim, judged, text, lean):
+    def _repeats(self, claim, before, text, lean):
         """Whether the caller gives no words that differ from those judged before.
 
         Repeating a call is no new look. If the claim changed otherwise, ``confirm`` it.
+        In doubt it is a repetition, because then nobody signs anything.
         """
-        row = self.data(claim)
-        if judged == self.digest_of(row):
-            return True
-        old_text, old_lean = self._judged_words(row, judged)
-        return text in (None, old_text) and lean in (None, old_lean)
+        readings = self._readings(before)
+        if not readings:
+            return before["digest"] == self.digest_of(self.data(claim))
+        return any(text in (None, old_text) and lean in (None, old_lean or "") for old_text, old_lean in readings)
 
     def _own_evidence(self, claim):
         """Results that a claim would speak for if they were not evidence for it."""
@@ -612,7 +614,8 @@ class Study(Graph):
                     "Bring it up to date, then judge again"
                 )
         used = {port: self._keep(row) for port, row in inputs.items()}
-        self.bind(claim, self.record("judgment", used, {"claim": self._keep(self.data(claim))}, {"who": who}))
+        self.bind(claim, self.record("judgment", used, {"claim": self._keep(self.data(claim))},
+                                     {"who": who, "judged": self.judged(claim, inputs)}))
 
     # Running ----------------------------------------------------------------
 
@@ -1660,7 +1663,7 @@ class Study(Graph):
                     "inputs": {p: self._show_digest(d) for p, d in digests.items()},
                     "input_digests": digests,
                     **({"argv": None} if op["kind"] == "execute" else {}),
-                    **run["facts"],
+                    **{k: v for k, v in run["facts"].items() if k != "judged"},
                     "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run["finished"])),
                     **({"reused_despite": differs} if differs else {}),
                 }

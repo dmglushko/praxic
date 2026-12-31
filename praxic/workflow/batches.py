@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 from ..store import Error
 from . import engine, failures, slurm
-from .pools import Pool, poll, submitter, submitting
+from .pools import Pool, check_numbers, poll, submitter, submitting
 from .state import State
 
 LOCK_TIMEOUT = 2
@@ -569,23 +569,9 @@ class Batches:
         record = self.state.active()[pool.name]
         if submitting(record):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
-        ids = set(record.jobs or ())
+        ids = record.jobs or []
         queue = slurm.Scheduler(ids)
-        prefix = slurm.job_name(pool, 0)
-        named = {job for name, jobs in queue.names.items()
-                 if name == prefix or name.startswith(prefix + "-") for job in jobs}
-        live = queue.live.keys() & (named | ids)
-        if queue.error:
-            live |= slurm.active_jobs(pool).keys()
-            live |= {j for j, state in queue.outcomes.items() if state.partition(" ")[0] not in slurm.ENDED}
-        if live:
-            own = {slurm.job_name(pool, i) for i in range(len(record.jobs or ()))}
-            jobs = ", ".join(f"{job} (now called {', '.join(map(repr, sorted(other)))})"
-                             if job in ids and (other := queue.labels.get(job, set()) - own) else job
-                             for job in sorted(live))
-            raise Error(f"Pool {pool.name} still has active jobs: {jobs}")
-        if queue.live.keys() - set().union(*queue.names.values()):
-            raise Error(f"Cannot rule out active jobs for pool {pool.name}. Check squeue for job names")
+        check_numbers(queue, self.state, pool, ids, record, confirmed=True)
         if record.owner and engine._alive_here(record.owner):
             raise Error(f"Pool {pool.name} still has active work. The run with PID {record.owner['pid']} on "
                         f"{record.owner['host']} is still active. Stop it or retry later")

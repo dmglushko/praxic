@@ -173,6 +173,120 @@ class Polling(SlurmCase):
         self.study.cancel(pool)
         self.assertEqual((self.home / "stopped").read_text(), "48_1\n")
 
+    def lost_second_reply(self):
+        """A pool whose first job is 48, while the answer about its second one was lost."""
+        self.commands("echo ok > {o}", 2)
+        self.script("sbatch", f"[ -e {self.home}/once ] && exit 1; touch {self.home}/once; echo 48")
+        self.script("squeue", "")
+        self.script("scancel", f'echo "$@" >> {self.home}/stopped')
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit(jobs=2)
+        pool, = self.study.status()["running"]
+        return pool
+
+    def silent(self):
+        self.script("squeue", "exit 1")
+        self.script("sacct", "exit 1")
+
+    def test_a_conflicting_name_is_remembered_until_slurm_gives_ours_again(self):
+        pool = self.numbered("echo 48 RUNNING office")
+        s, stopped = self.study, self.home / "stopped"
+        for look in (lambda: s.collect(pool), lambda: s.cancel(pool),
+                     lambda: s.collect(pool, confirm_ended=True)):
+            with self.subTest(look=look):
+                self.script("squeue", f"echo 48 PENDING praxic-{pool}")
+                self.assertNotIn("office", str(s.collect(pool)[pool].get("warnings")))
+                self.script("squeue", "echo 48 RUNNING office")
+                try:
+                    look()
+                except Error as exc:
+                    self.assertIn("office", str(exc))
+                self.silent()
+                self.assertIn("job 48 'office'", str(s.cancel(pool)["warnings"]))
+                self.assertFalse(stopped.exists())
+        self.script("squeue", "")  # an answer without the number, or without a name, clears nothing
+        s.collect(pool)
+        self.script("squeue", "echo 48 RUNNING")
+        s.cancel(pool)
+        self.silent()
+        s.cancel(pool)
+        self.assertFalse(stopped.exists())
+        self.script("sacct", f"echo '48|praxic-{pool}|RUNNING'")
+        with self.assertRaises(Error):
+            s.collect(pool)
+        self.silent()
+        s.cancel(pool)
+        self.assertEqual(stopped.read_text(), "48\n")
+
+    def test_every_answer_of_one_command_counts_before_it_acts(self):
+        pool = self.lost_second_reply()
+        s, name = self.study, f"praxic-{pool}"
+        for state in ("RUNNING", "COMPLETED"):
+            for other in ("RUNNING", "COMPLETED"):
+                with self.subTest(state=state, other=other):
+                    self.script("sacct", f"""case "$*" in
+                        *-j*) echo '48|{name}|{state}';;
+                        *) echo '48|office|{other}';;
+                    esac""")
+                    report = s.collect(pool)[pool]
+                    self.assertTrue(report["running"])
+                    self.assertEqual(report["jobs"], {})
+                    self.assertIn("job 48 'office'", str(report["warnings"]))
+                    s.cancel(pool)
+                    self.assertFalse((self.home / "stopped").exists())
+                    self.assertEqual(set(s.batches.state.holders({"w0", "w1"})), {"w0", "w1"})
+
+    def test_the_look_for_a_lost_number_counts_for_the_other_pools_too(self):
+        self.commands("echo ok > {o}", 2)
+        self.script("squeue", "")
+        self.script("sbatch", "echo 48")
+        first = self.study.submit("o0")["pool"]
+        self.script("sbatch", "exit 1")
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit("o1")
+        self.script("sacct", f"""case "$*" in
+            *-j*) echo '48|praxic-{first}|COMPLETED';;
+            *) echo '48|office|RUNNING';;
+        esac""")
+        self.assertTrue(self.study.collect()[first]["running"])
+
+    def test_a_lost_number_with_two_names_is_neither_recovered_nor_cancelled(self):
+        self.commands("true > {o}", 1)
+        self.script("sbatch", "exit 1")
+        self.script("scancel", f'echo "$@" >> {self.home}/stopped')
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
+        pool, = self.study.status()["running"]
+        name = f"praxic-{pool}"
+        self.script("squeue", f"echo 48_1 RUNNING {name}; echo 48_2 RUNNING office")
+        self.assertEqual(self.study.collect(pool)[pool]["job_ids"], [])
+        self.script("squeue", f"echo 48_1 RUNNING {name}; echo 48_2 RUNNING office; echo 49 RUNNING {name}")
+        self.study.cancel(pool)
+        self.assertEqual((self.home / "stopped").read_text(), "49\n")
+        with self.assertRaisesRegex(Error, "still has active jobs: 48.*49"):
+            self.study.collect(pool, confirm_ended=True)
+
+    def test_anything_active_at_the_second_look_vetoes_confirm_ended(self):
+        pool = self.numbered()
+        s, looks = self.study, self.home / "looks"
+        first = f"[ -e {looks} ] || {{ touch {looks}; exit 0; }}; "
+        name = f"praxic-{pool}"
+        for queue, accounting in (
+                ("echo 48 RUNNING office", ""), (f"echo 48 RUNNING {name}", ""), ("echo 48 RUNNING", ""),
+                ("echo 50 RUNNING", ""),
+                ("exit 1", "echo '48|office|RUNNING'"), ("exit 1", f"echo '48|{name}|RUNNING'"),
+                ("exit 1", f"echo '51|{name}|RUNNING'")):
+            with self.subTest(queue=queue, accounting=accounting):
+                looks.unlink(missing_ok=True)
+                self.script("squeue", first + queue)
+                self.script("sacct", accounting)
+                with self.assertRaisesRegex(Error, "still has active jobs|Cannot rule out active jobs"):
+                    s.collect(pool, confirm_ended=True)
+                self.assertIn(pool, s.status()["running"])
+        self.script("squeue", "")
+        self.script("sacct", "")
+        self.assertTrue(s.collect(pool, confirm_ended=True)[pool]["confirmed_ended"])
+
     def test_the_word_of_a_worker_or_a_person_ends_a_job_with_another_name(self):
         pool = self.numbered()
         for confirm in (False, True):

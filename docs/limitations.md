@@ -125,6 +125,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **If neither `squeue` nor `sacct` answers**, `cancel` stops the jobs by number
   alone and cannot check their names. Slurm refuses numbers that belong to other
   users, but one of your own jobs could have it after Slurm started counting again.
+  A number that Slurm once gave another name is left alone, also then.
 - **A job that you rename** is no longer recognised. Praxic keeps its work reserved
   until the worker reports its end, and does not call `scancel` for it. Restore the name with
   `scontrol update JobId=NUMBER JobName=NAME`, which the warning gives.
@@ -256,7 +257,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Only numbers** go from results into Lean, one at a time. Decimals
   become the exact fraction that is written in the result.
 - **Meaning** is not checked. Whether a Lean statement says what the text says
-  stays an assumption, called `meaning:CLAIM`.
+  stays an assumption, called `meaning:CLAIM`. It quotes the Lean statements of
+  claims, but not the definitions in your own files. If you change such a
+  definition, read the assumption again and `confirm` it.
 
 ## The record
 
@@ -267,6 +270,10 @@ limits on CPUs, memory and concurrent jobs per user.
 - **`confirm` and `judge` cannot know what you read before the call.** If someone
   rewords a claim between your `show` and your `confirm`, you confirm the new words.
   Give the text to `judge`, or run `show` again right before and after.
+- **Judgments and proofs from before 31 December 2026** do not say which words were the text of a claim
+  and which its Lean statement. If either has several lines, they need one more
+  `confirm` or `prove`. Praxic assumes that a claim with one line of each had them
+  back then too, and that a claim without a Lean statement never had one.
 - **A reworded assumption still excuses inputs** in the map of a template or
   operation, because nobody signed its earlier words. Use `judge` for claims that
   allow reuse, or `withdraw` the old one and declare the new one under another name.

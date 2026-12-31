@@ -40,7 +40,15 @@ class Links:
         return self._once("maker", data, self.graph.producer)
 
     def digest(self, data):
-        return self._once("digest", data, lambda key: self.graph.digest_of(self.graph.records.data[key]))
+        return self._once("digest", data, self._digest)
+
+    def _digest(self, data):
+        row = self.graph.records.data[data]
+        return self.graph.digest_of(row, self.text(row) if row["kind"] == "claim" and row["lean"] else None)
+
+    def text(self, row):
+        """The text of a claim. Each one is read once, because shared storage can be slow."""
+        return self._once("text", row["content"], lambda _: self.graph.contents(row))
 
     # What people said ------------------------------------------------------------
 
