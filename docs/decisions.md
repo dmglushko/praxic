@@ -731,6 +731,17 @@ nothing new. Without names it copies the whole study. It keeps the promise
   operation it was not made for. For the same reason an import is refused if a rule would
   go on with a claim that says something else than when the rule was made. Deciding once refuses some imports that could be merged, but it never
   makes a combination that nobody looked at.
+- **A rule from there is no exception.** An imported operation could stay behind when a part brought only
+  the claim with a new text. Its result then counted as current with a wrong value. Now that import is refused.
+- **What stays must have all it names.** An operation changed here could go on using a name that was gone
+  there, and `status` crashed. We now look for users before a name goes, and check
+  the whole outcome again before anything is kept.
+- **Names without a record of an import are yours.** For studies from before format 12 we first worked out what
+  had been imported. That replaced a value in a study that never imported anything. Importing the same
+  version again records it, so a separate way to adopt names can wait until someone needs it.
+- **Every withdrawal that an import ends is named.** Comparing times cannot show which version is older, because an
+  old part can be taken out again today.
+- **An import inside `study.edit()` is refused**, like other changes to stored files.
 - **A withdrawal here is no side of a comparison.** It only ends with a restore here. Doubt should
   not go away because somebody else had the same doubt and lost it.
 - **What was removed here comes back, and the report names it.** We considered keeping it away. But
@@ -740,8 +751,9 @@ nothing new. Without names it copies the whole study. It keeps the promise
   yours while it is up to date, unless theirs changed since the last import and is up to date too. The other run
   stays stored until `clean`, so a plan can still reuse it.
 - **A refused import leaves nothing behind**, not even copied bytes, because someone may have dropped
-  those on purpose.
-- **Earlier runs that a plan would reuse come along**, in their order, so finished work does not
+  those on purpose. This holds for refusals and errors, not if the process is killed while
+  files get their names.
+- **Earlier runs that a plan would reuse come along**, for each result alone and for all together, in their order, so finished work does not
   run again and the same repeat of a measurement is reused.
 - **A part is never written where it could change the original**: not into `.praxic`, where a declared
   file is or is missing, or inside a Lean project. Links are followed first.

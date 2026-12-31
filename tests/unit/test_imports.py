@@ -9,6 +9,8 @@ operations, their outputs, and what a name stands for. After each import these m
 - What was withdrawn here stays withdrawn until it is restored here.
 - A judgment counts only for the statement it was made for, and so does a rule that names a claim as its reason.
 - Every current result has the contents that its declaration gives.
+- Everything that is still declared has all it names, and `status`, `verify` and `plan` work.
+- Every withdrawal that ended is in the report.
 
 The test reads the tables itself and keeps its own list of what was brought, so it shares no code with imports.
 """
@@ -102,6 +104,37 @@ class Side:
             s.use(self.pre + self.rng.choice("TU"), name=name, outputs=outputs,
                   inputs={"a": self.name(), "n": self.rng.randrange(3)})
 
+    def result(self):
+        """Some result, so that work often rests on imported ones."""
+        made = [d for op in self.study.operations("execute") for d in op["outputs"].values() if d.startswith(self.pre)]
+        return self.rng.choice(made) if made else self.name()
+
+    def judge_result(self):
+        self.study.judge(self.of("claim"), evidence=self.result(), who=self.who, reasoning=f"Reason {self.rng.randrange(3)}")
+
+    def again(self, change):
+        """Declare one of the operations again, with this change to its inputs and outputs."""
+        s = self.study
+        ops = [op for op in s.operations("execute") if op["name"].startswith(self.pre) and op["does"] != "template own"]
+        if ops:
+            op = self.rng.choice(ops)
+            inputs, outputs = change(dict(op["inputs"]), dict(op["outputs"]))
+            with s.edit():
+                for gone in set(op["outputs"].values()) - set(outputs.values()):
+                    if s._find(gone):
+                        s.remove(gone, cascade=True)
+                        self.forget_removed()
+                if s._find(inputs["n"]) is None:
+                    inputs["n"] = 1
+                s.use(op["does"].removeprefix("template "), name=op["name"], inputs=inputs, outputs=outputs)
+
+    def point_to_result(self):
+        self.again(lambda inputs, outputs: ({**inputs, "a": self.result()}, outputs))
+
+    def rename_output(self):
+        free = [n for n in (self.pre + n for n in NAMES) if not self.study._find(n)] or [self.name()]
+        self.again(lambda inputs, outputs: (inputs, {**outputs, self.rng.choice(["o", "side"]): self.rng.choice(free)}))
+
     def template(self):
         self.study.template(self.pre + self.rng.choice("TU"),
                             ["sh", "-c", SCRIPT.replace("SALT", self.rng.choice(["x", "y", "z", "bad"]))], outputs=["o", "side"])
@@ -134,11 +167,11 @@ class Side:
         if self.rng.random() < 0.5:
             s.ignore("x", because=self.of("claim"), given={}, operation=name)
 
-    def work(self, history):
+    def work(self, history, step=None):
         steps = [self.value, self.file, self.claim, self.claim, self.judge, self.judge, self.confirm, self.take_judgment_back,
                  self.withdraw, self.withdraw, self.restore, self.restore, self.use, self.use, self.template, self.rule, self.rule, self.run, self.run,
-                 self.remove]
-        step = self.rng.choice(steps + [self.local] * bool(self.pre))
+                 self.remove, self.point_to_result, self.judge_result, self.rename_output]
+        step = step or self.rng.choice(steps + [self.local] * bool(self.pre))
         withdrawn = dict(self.withdrawn)
         try:
             step()
@@ -212,7 +245,15 @@ class BothSides(unittest.TestCase):
             there.study.value(name, 0)
         there.study.claim("n4", "Statement 0")
         self.brought, self.parts = {}, []
+        if self.rng.random() < 0.5:
+            for name, port in (("A", "n0"), ("B", "n1")):
+                there.study.use("T", name=name, inputs={"a": port, "n": 1}, outputs={p: f"{name}.{p}" for p in ("o", "side")})
         for turn in range(self.TURNS):
+            if turn and self.rng.random() < 0.3:  # they rename a result, and somebody here has just begun to use it
+                for side, step in ((here, self.rng.choice([here.point_to_result, here.judge_result])), (there, there.rename_output)):
+                    side.work(self.history, step)
+                self.bring(there.study, turn, whole=True)
+                continue
             for _ in range(self.rng.randrange(3, 9)):
                 there.work(self.history)
             if turn:
@@ -223,9 +264,11 @@ class BothSides(unittest.TestCase):
                 here.study = self.study(here.study.extract(self.away / f"moved{turn}")["folder"])
             self.bring(there.study, turn)
 
-    def bring(self, there, turn):
-        names = None if self.rng.random() < 0.5 or not there.names() else self.rng.sample(there.names(), min(3, len(there.names())))
-        if self.parts and self.rng.random() < 0.1:
+    def bring(self, there, turn, whole=False):
+        names = None if whole or self.rng.random() < 0.5 or not there.names() else self.rng.sample(there.names(), min(3, len(there.names())))
+        if names and self.rng.random() < 0.4:  # claims without the operations that rely on them
+            names = [n for n in there.names() if there.data(n)["kind"] == "claim"] or names
+        if self.parts and not whole and self.rng.random() < 0.1:
             part = self.rng.choice(self.parts)
         else:
             part = self.study(there.extract(self.away / f"part{turn}", names)["folder"])
@@ -336,7 +379,24 @@ class BothSides(unittest.TestCase):
         self.here.withdrawn = {n: r for n, r in self.here.withdrawn.items() if n in after}
         self.judgments(before, theirs, after)
         self.reasons(before, theirs, after)
+        self.complete(after)
         self.contents(after)
+        ended = {n for n, was in before.items() if was.get("withdrawn") and not after.get(n, {}).get("withdrawn")}
+        self.assertEqual(ended, set(report["no_longer_withdrawn"]), self.history)
+
+    def complete(self, after):
+        for name, entry in after.items():
+            match entry["is"]:
+                case ["operation", does, inputs, outputs, _] | ["claim", _, _, [_, [does, inputs, outputs, _], _]]:
+                    used = [d[1] if isinstance(d, list) else d for d in (*inputs.values(), *outputs.values())]
+                    self.assertLessEqual({*used, *([does] if does.startswith("template ") else [])}, after.keys(),
+                                         (name, self.history))
+        study = self.here.study
+        for look in (study.status, study.verify, study.plan):
+            try:
+                look()
+            except Exception as exc:
+                self.fail((look.__name__, repr(exc), self.history))
 
     def result(self, name, was, now, new, base, report):
         """A run that was made here goes only if a newer one takes its place, and then the report says so."""
@@ -377,9 +437,7 @@ class BothSides(unittest.TestCase):
                     for claim in re.findall(r"^\['[^']*', '[^']*', \d, '([^']*)'", rule)}
 
         for owner, *what in said(after) - said(before) - said(theirs):
-            # An operation that this part does not have, and nobody here changed, can lag behind.
-            self.assertNotIn(owner, theirs, (what, self.history))
-            self.assertEqual(after[owner]["is"], self.brought.get(owner, {}).get("is"), (what, self.history))
+            self.fail((owner, what, self.history))
 
     def contents(self, after):
         study = self.here.study
@@ -395,7 +453,8 @@ class BothSides(unittest.TestCase):
                 return value(inputs["x"])
             salt = re.search("test (.*?) !=", after[does]["is"][1])[1]
             o = f"{salt}-{value(inputs['a'])}".rstrip("\n")
-            return o if port == "o" else f"{o}+{value(inputs['n'][1])}"
+            n = inputs["n"] if isinstance(inputs["n"], str) else inputs["n"][1]
+            return o if port == "o" else f"{o}+{value(n)}"
 
         for name, entry in after.items():
             if entry["is"][0] == "result" and after[entry["is"][1]]["is"][1:2] == ["template own"] and after[entry["is"][1]]["is"][4]:

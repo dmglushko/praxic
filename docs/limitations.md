@@ -94,14 +94,21 @@ limits on CPUs, memory and concurrent jobs per user.
   both sides since the last import, the import is refused and changes nothing, even if you
   changed a rule and they changed an input. Undo or remove yours, or give it a
   name outside the prefix. An import is also refused if operations that it does not
-  bring no longer fit a changed template or use a name that is gone there. Remove those first.
+  bring no longer fit a changed template, use a name that is gone there, or rely on a claim that says something
+  else now. Import a part that has them too, or remove them first.
 - **What you remove from an import comes back** with the next one, and the report
   names it. Withdraw it instead.
 - **Editing a file of another study in place** is no change here. Imported files stay in the folder they
   came from, so the next part brings its own version of the file.
-- **Imports from before format 12** were not recorded. The next import takes everything
-  under its prefix for imported, except what has local runs or judgments. So it can replace
-  something you added or changed there without asking. Withdrawals count as yours.
+- **Imports from before format 12** were not recorded, so everything under their prefix counts as yours.
+  If anything differs there now, the next import is refused and names it. First import the version you
+  have again, which records it. If you no longer have that version, use another prefix, or
+  remove the named items. There is no command to adopt them.
+- **Two studies under one prefix** are not recognized as such. The names of both end up there
+  together, and equal names are treated as new versions. Use a prefix for each study.
+- **A kill during an import** can leave copied files without records, also bytes that you had dropped. The
+  records are as before. Import again, or use `praxic clean` to delete files that nothing mentions.
+- **A note goes with its name** when a result gets another name there. `released` lists the old name.
 - **Imported proofs** can only be checked again in their own study. Take a part
   out of that study, not out of the one that imported it, if a reviewer
   should check a proof. `verify` names the proofs this is about.

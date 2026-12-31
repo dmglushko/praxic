@@ -599,8 +599,16 @@ runs that can be reused. Import again to propagate changes and withdrawals. You 
   Then the import is refused.
 - `no_longer_there` lists names that are gone there. They stay here. After importing a
   part, `not_in_this_part` lists names that earlier imports brought and this one does not have.
+- `no_longer_withdrawn` lists everything that an import had withdrawn and that counts again now.
 - `older` appears if you import a version that was taken before the last one you imported. It
-  puts everything back as it was then, also claims that they withdrew since.
+  puts everything back as it was then. This compares the times when parts were taken, so it
+  misses a new part of an old part.
+- A claim that says something else now is refused if an imported operation relies on it and is not in this part.
+  Take a part that has both.
+
+Import outside `study.edit()`. If an earlier Praxic made the imports in your study, names that differ from
+theirs count as yours and the import is refused. Import the version you have once more first. It is
+equal, so Praxic knows from then on where it came from. Or use another prefix.
 
 Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.

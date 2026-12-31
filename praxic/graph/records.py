@@ -110,11 +110,11 @@ CREATE TABLE failure (
 # both studies to tell a change there from work done here, see parts.py.
 IMPORTED = """
 CREATE TABLE imported (
-    name TEXT PRIMARY KEY,              -- of data, a template or an operation. '' if earlier imports left no record
+    name TEXT PRIMARY KEY,              -- of data, a template or an operation
     prefix TEXT NOT NULL,
     was TEXT NOT NULL,
-    withdrew INTEGER NOT NULL DEFAULT 0,  -- 1 if the import withdrew it here, 0 if that or its end was done here
-    taken TEXT NOT NULL DEFAULT ''        -- when the other study was like this
+    withdrew INTEGER NOT NULL,          -- 1 if the import withdrew it here, 0 if that or its end was done here
+    taken TEXT NOT NULL                   -- when the other study was like this
 ) STRICT
 """
 POOLS_SINCE = 11
@@ -175,7 +175,6 @@ class Records:
                     if self.version < POOLS_SINCE:
                         self._create(POOLS)
                     self._create(IMPORTED)
-                    self.db.execute("INSERT INTO imported (name, prefix, was) VALUES ('', '', '{}')")
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
@@ -373,13 +372,12 @@ class Records:
     # Imports
 
     def imported(self):
-        """{name: what the last import brought}, or None from before this was recorded."""
+        """{name: what the last import brought}. Before format 12 this was not recorded."""
         if self.version != VERSION:
-            return None
-        found = {row["name"]: {"prefix": row["prefix"], "was": json.loads(row["was"]),
+            return {}
+        return {row["name"]: {"prefix": row["prefix"], "was": json.loads(row["was"]),
                                "withdrew": bool(row["withdrew"]), "taken": row["taken"]}
                  for row in self.db.execute("SELECT * FROM imported")}
-        return None if "" in found else found
 
     def put_imported(self, rows):
         """Replace all that is recorded."""

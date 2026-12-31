@@ -80,8 +80,18 @@ def _header(path):
     first = path.read_text().partition("\n")[0]
     if not first.startswith(_HEADER):
         return None
-    spec = json.loads(first[len(_HEADER):])
-    return {**spec, "names": dict(spec["names"])}
+    try:
+        spec = json.loads(first[len(_HEADER):])
+        return {"imports": [], **spec, "names": dict(spec["names"])}
+    except (ValueError, KeyError, TypeError):
+        raise Error(f"The first line of {path} is damaged. Delete the file and write it again with praxic export") from None
+
+
+def _readable_header(path):
+    try:
+        return _header(path) if path.is_file() else None
+    except Error:
+        return None  # obstacle says so
 
 
 def _split(source):
@@ -227,7 +237,7 @@ def _sources(folder):
 def exported(study, project):
     """The data that ``Praxic.lean`` names now. Without them the project does not compile."""
     path = _folder(study, project) / f"{MODULE}.lean"
-    spec = _header(path) if path.is_file() else None
+    spec = _readable_header(path)
     # A name with a pointer can mean either, see _selected_fields.
     return [name for source in (spec["names"].values() if spec else ())
             for name in {source, _split(source)[0]} if study._find(name)]
@@ -238,7 +248,7 @@ def project_files(study, project):
     folder = _folder(study, project)
     found = [name for name in (f"{MODULE}.lean", *_SETUP) if (folder / name).is_file()]
     # An export can import modules that no proof used when it was checked.
-    spec = _header(folder / f"{MODULE}.lean") if f"{MODULE}.lean" in found else None
+    spec = _readable_header(folder / f"{MODULE}.lean")
     own = _own_modules(folder, spec) if spec else {}
     return found + [os.path.join(*m.split(".")) + ".lean" for m, there in own.items() if there and m != MODULE]
 
@@ -258,8 +268,11 @@ def obstacle(study, op, facts, rendered):
     if not path.is_file():
         return (f"{project}/{MODULE}.lean is missing. Write it again with praxic export"
                 if MODULE in _imports(text) else None)
-    if (spec := _header(path)) is None:
-        return None
+    try:
+        if (spec := _header(path)) is None:
+            return None
+    except Error as exc:
+        return str(exc)
     if lost := _lost_modules(folder, spec, facts):
         return f"{project} no longer has the module {', '.join(lost)} that {MODULE}.lean imports"
     if project not in rendered:

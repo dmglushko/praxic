@@ -20,8 +20,7 @@ from .store import Error, digest, dumps, hash_file
 from .workflow import failures
 
 _NOTE = "part.json"
-_TIME = "%Y-%m-%d %H:%M:%S"  # so that later times compare as greater
-_COPIED = "run import "  # how the origin of a copied run starts
+_TIME = "%Y-%m-%d %H:%M:%S UTC"  # so that later times compare as greater
 
 
 class _Records(NamedTuple):
@@ -45,16 +44,26 @@ def _records(study, names=None):
     found, ops = (None, study.operations()) if names is None else _closure(study, names, matches)
     rows = [r for name, r in study.records.data.items() if found is None or name in found]
     kept = {op["name"] for op in ops}
-    made = [d for op in ops if op["kind"] == "execute" for d in op["outputs"].values()]
-    # What is wanted decides which runs fit, so also ask for every result on its own account.
-    spare = [run for wanted in (names, made) if wanted for run in reusable(study, wanted).values()]
+    spare = [run for _, run in reusable(study, ops, names)]
     return _Records(rows, ops, {r["name"]: run for r in rows if (run := study.run_of(r["name"]))}, spare,
                     {name: latest[name] for name, match in matches.items() if match and name in kept})
 
 
-def reusable(study, names):
-    """{name: the earlier run that a plan would take its result from}"""
-    return {name: run for name, (key, _) in study._plan(*names)["reused"].items() if (run := study.records.run(key))}
+def reusable(study, ops, names=None):
+    """Pairs of a result of these operations and an earlier run that a plan would take it from.
+
+    What is asked for together decides which runs fit. One command makes all its outputs, so an
+    earlier run can fit one of them and not a plan for all. This covers each result alone, all, and ``names``.
+    """
+    made = [d for op in ops if op["kind"] == "execute" for d in op["outputs"].values()]
+    if not made:
+        return []
+    links = Links(study)
+    _, alone = study._settle(study._order(study._upstream(made, links), links), {}, {}, (), links)
+    found = {(name, key) for reused in (alone, *(study._plan(*some)["reused"] for some in (made, names) if some))
+             for name, (key, _) in reused.items()}
+    return [(name, run) for name, key in sorted(found) if (run := study.records.run(key))
+            and study.blobs.has(run["outputs"][study.producer(name)["port"]])]
 
 
 def _closure(study, names, matches):
@@ -153,7 +162,7 @@ def _shape(study, name, *, renamed=lambda name: name, placed=lambda row: row["pa
         found = [[r["output"], r["input"], int(r["depends"]), r["claim"] and renamed(r["claim"]),
                   {p: renamed(d) for p, d in r["given"].items()}, r["pinned"], int(r["marked"])]
                  for r in records.rules_of(owner)]
-        return sorted(found, key=dumps)
+        return sorted(found, key=lambda rule: rule[:2])  # of equal ones the first counts, so their order stays
 
     def ports(op, side):
         return {p: renamed(d) for p, d in op[side].items()}
@@ -193,44 +202,23 @@ def _failure_id(entry, renamed):
     return digest(dumps([entry["batch"], entry["inputs"], entry.get("error"), cause and renamed(cause)]))
 
 
-def _brought(study, prefix=None):
-    """{name: what imports brought under it}, see the table ``imported``."""
-    known = study.records.imported()
-    if known is not None:
-        return known
-    # Before format 12 only an import could label a run like this, and nothing else was recorded.
-    records, latest = study.records, study.batches.state.failures()
-
-    def imported(data):
-        return (run := study.run_of(data)) and (run["origin"] or "").startswith(_COPIED)
-
-    prefixes = {name.partition("/")[0] + "/" for name in study.names() if imported(name)}
-    prefixes = tuple(prefixes | ({prefix + "/"} if prefix else set()))
-    mine, found = set(), {}
-    for op in study.operations():
-        made = op["outputs"].values()
-        known = op["name"].removeprefix("judge:").startswith(prefixes)
-        if not any(map(imported, made)) and (not known or any(map(study.run_of, made))):
-            mine.add(op["name"])
-            if op["kind"] == "judgment":
-                mine.add(op["inputs"]["reasoning"])
-            if op["kind"] == "execute":
-                mine.update(made)
-    for name in (*records.ops, *records.data):
-        whose = name.removeprefix(TEMPLATE)
-        if name in mine or not whose.startswith(prefixes) or not (was := _shape(study, name, latest=latest)):
-            continue
-        if was["is"][0] == "claim" and was["is"][3] and was["is"][3][0] in mine:
-            was["is"][3], was["rules"] = None, []  # judged here
-        if "withdrawn" in was:
-            was["withdrawn"] = None  # if it was done here, the next import must not undo it
-        found[name] = {"prefix": whose.partition("/")[0], "was": was, "withdrew": False, "taken": ""}
-    return found
-
-
 def _same(a, b):
     """Whether two studies, or one at two times, declare the same thing."""
     return a["is"] == b["is"] and a["rules"] == b["rules"]
+
+
+def _dangling(study, renamed=lambda name: name):
+    """{(operation or template, a name it needs that does not exist)}"""
+    records, found = study.records, set()
+    for op in records.ops.values():
+        needs = [*op["inputs"].values(), *op["outputs"].values(), *([op["does"]] if op["kind"] == "execute" else [])]
+        found |= {(_maker(op, renamed), renamed(d)) for d in needs if d not in records.data}
+    for one in records.rules.values():
+        needs = [*filter(None, [one["claim"]]), *one["given"].values()]
+        found |= {(renamed(one["owner"]), renamed(d)) for d in needs if d not in records.data}
+        if one["owner"] not in records.ops and one["owner"] not in records.data:
+            found.add((renamed(one["owner"]), renamed(one["owner"])))
+    return {(user.removeprefix(TEMPLATE), name.removeprefix(TEMPLATE)) for user, name in found}
 
 
 class _Copy:
@@ -264,13 +252,14 @@ class _Copy:
 
         self.theirs = {renamed(n): was for n in (*(op["name"] for op in records.ops), *(r["name"] for r in records.rows))
                        if (was := shape(n))}
-        self.brought = _brought(here, prefix) if prefix else {}
+        self.brought = here.records.imported() if prefix else {}
         self.base = {name: row["was"] for name, row in self.brought.items()}
         self.mine = {n: was for n in (*here.records.data, *here.records.ops) if (was := _shape(here, n, latest=self.latest))}
         self.kept, self.released, self.replaced, self.back = set(), {}, [], set()
 
     def write(self):
         self.here.records.require_current()
+        self.dangling = _dangling(self.here) | _dangling(self.there, self.renamed)
         self._decide()
         self._clear()
         self._declare()
@@ -333,7 +322,17 @@ class _Copy:
             how = f"use: praxic remove {mine['is'][3][0]}"
         both = "changed there and also here since the last import" if base else "was made here, and now also comes from there"
         raise Error(f"{what!r} {both}. Nothing was imported. To take theirs, {how}. To keep yours, give it a name "
-                    f"outside {self.prefix}/")
+                    f"outside {self.prefix}/{'' if base else self._unrecorded(name)}")
+
+    def _unrecorded(self, name):
+        """What else is in the way that no import is known to have brought."""
+        more = [repr(n.removeprefix(TEMPLATE)) for n, was in self.theirs.items() if n != name and n in self.mine
+                and n not in self.base and was["is"][0] != "result" and not _same(self.mine[n], was)]
+        text = f". The same goes for {', '.join(more[:20])}{f' and {len(more) - 20} more' * (len(more) > 20)}" if more else ""
+        if not any(row["prefix"] == self.prefix for row in self.brought.values()):
+            text += (f". There is no record of an import under {self.prefix}/. If an earlier Praxic imported yours, "
+                     "first import that version again, or use another prefix")
+        return text
 
     # Making room
 
@@ -375,6 +374,7 @@ class _Copy:
                 records.put_op(name, op["does"], {}, {})  # the same operation, declared again
             else:
                 records.drop_op(name)
+                here.batches.state.clear_failure(name)
         for name in self.new:
             if name.startswith(TEMPLATE):
                 for one in records.rules_of(name):
@@ -389,6 +389,7 @@ class _Copy:
                 here._drop_rules(name, op["inputs"], rest)
             else:
                 here._drop_op(name)
+                here.batches.state.clear_failure(name)
                 templates.add(op["does"])
         self.smaller, self.templates = smaller, templates
         for name in self.new:
@@ -410,7 +411,7 @@ class _Copy:
     def _drop(self, name, maker):
         records = self.here.records
         why = f"is no longer made by {maker!r} there" if maker else "is something else there now"
-        users = [op for op in records.users.get(name, ()) if op not in self.ops]
+        users = [op for op in records.users.get(name, ()) if op not in self.ops or self._decision(op) not in self.take]
         users += [one["owner"].removeprefix(TEMPLATE) for one in records.rules.values() if one["claim"] == name]
         if users:
             self._refuse(name, f"{why}, but {users[0]!r} still uses it here. Remove {users[0]!r} here first, or let "
@@ -437,7 +438,7 @@ class _Copy:
                         records.put_data(name, kind="file", path=None, content=None)
             if name in records.data:
                 self._note(name, row)
-        made = {n: op for n, op in self.ops.items() if self._is_new(n, op)}
+        made = {n: op for n, op in self.ops.items() if self._decision(n) in self.new}
         for name, op in made.items():
             for source in map(self.renamed, op["inputs"].values()):
                 if not here._find(source):
@@ -460,16 +461,19 @@ class _Copy:
                                     "given": {p: self.renamed(d) for p, d in one["given"].items()}})
         here._sweep_templates([*self.templates, *(n for n in self.take if n.startswith(TEMPLATE))])
 
-    def _is_new(self, name, op):
-        return (name if op["kind"] == "execute" else self.renamed(next(iter(op["outputs"].values())))) in self.new
+    def _decision(self, name):
+        """The name under which it was decided about this operation of theirs. For a judgment or proof, its claim."""
+        op = self.ops[name]
+        return name if op["kind"] == "execute" else self.renamed(next(iter(op["outputs"].values())))
 
     def _note(self, name, row):
         """A note decides nothing, so it is never a reason to refuse. Yours stays if both changed."""
         records, theirs = self.here.records, self.theirs[name]
         mine, base = self.mine.get(name) or {}, self.base.get(name) or {}
-        if mine.get("about", "") in (base.get("about", ""), theirs["about"]):
+        if mine.get("about", theirs["about"]) in (base.get("about", ""), theirs["about"]):
             records.put_data(name, about=row["about"])
         else:
+            records.put_data(name, about=mine["about"])  # it may be something else now
             self.kept.add(name)
         if "withdrawn" in theirs:
             self._withdrawal(name, theirs["withdrawn"], mine.get("withdrawn"), base.get("withdrawn"))
@@ -492,6 +496,9 @@ class _Copy:
     def _check(self):
         """Theirs and what stayed here must fit together."""
         here = self.here
+        for user, name in sorted(_dangling(here) - self.dangling):
+            raise Error(f"{user!r} needs {name!r}, which is gone there. Nothing was imported. Remove {user!r} here first, "
+                        "or let it use something else")
         here._require_ports({n for n in here.records.data if n.startswith(TEMPLATE)})
         for one in here.records.rules.values():
             if one["claim"] in self.theirs:
@@ -514,9 +521,10 @@ class _Copy:
             if owner in self.new:
                 self._refuse(claim, f"says something else here, but {what!r} there relies on it. Undo your change "
                                     f"or remove {claim!r} first")
-        elif mine and owner not in self.take and not (owner in self.base and self._unchanged(owner)):
-            self._refuse(claim, f"says something else there now, and {what!r} relies on it here. Remove {what!r} "
-                                "or its rule first, import, and then decide again")
+        elif mine and owner not in self.take:
+            other = "" if owner in self.theirs else f"Import a part that has {what!r} too, if it is still there. Or remove"
+            self._refuse(claim, f"says something else there now, and {what!r} relies on it here. {other or 'Remove'} "
+                                f"{what!r} or its rule first, import, and then decide again")
 
     # What happened
 
@@ -611,7 +619,9 @@ class _Copy:
                      and n not in self.theirs and here._find(n))
         last = max((row["taken"] for n, row in self.brought.items() if n in self.theirs), default="")
         return {"released": self.released, "replaced_results": sorted(self.replaced), "kept_from_here": plain(self.kept),
-                "came_back": plain(self.back), "gone": gone,
+                "came_back": plain(self.back), "gone": gone, "no_longer_withdrawn": sorted(
+                    n for n, was in self.mine.items() if was.get("withdrawn") is not None
+                    and here.records.data.get(n, {}).get("withdrawn") is None),
                 **({"older": {"taken": self.taken, "last": last}} if self.taken < last else {})}
 
 
@@ -623,6 +633,8 @@ def bring(study, folder, prefix):
     check_name(prefix)
     if study.read_only:
         raise Error("This study was opened read-only")
+    if study.records.db.in_transaction:
+        raise Error("Import outside study.edit(). Otherwise half an import could stay after an error")
     study.batches.check_host()
     source = Path(folder) if Path(folder).is_absolute() else study.root / folder
 
@@ -655,7 +667,7 @@ def bring(study, folder, prefix):
             logs = _copy_logs(other, study, records)
             with study.edit():
                 copy = _Copy(study, other, records, logs, renamed=renamed, placed=placed, project=project,
-                             prefix=prefix, taken=note.get("taken") or time.strftime(_TIME))
+                             prefix=prefix, taken=note.get("taken") or time.strftime(_TIME, time.gmtime()))
                 copy.write()
                 report = copy.report()
                 study.blobs.publish()
@@ -731,14 +743,14 @@ def _fill(part, study, records, files, names):
                      project=lambda f: f if "imported" in f else {**f, "project": files.moved(f["project"])})
         copy.write()
         # The part can go on importing where this study would.
-        part.records.put_imported({n: {**row, "was": _moved(row["was"], files)} for n, row in _brought(study).items()
+        part.records.put_imported({n: {**row, "was": _moved(row["was"], files)} for n, row in study.records.imported().items()
                                    if n in part.records.data or n in part.records.ops or not (
                                        n in study.records.data or n in study.records.ops)})
     work = {}
     study._observe(work, [r["name"] for r in records.rows if r["kind"] != "template"])
     stored = study._stored_copies()
     note = {
-        "from": str(study.root), "host": platform.node(), "taken": time.strftime(_TIME),
+        "from": str(study.root), "host": platform.node(), "taken": time.strftime(_TIME, time.gmtime()),
         "results": names,
         # What the records of the part cannot show.
         "unfinished": {name: {**entry, "had": _had(part, name)} for name, entry in work.get("pending", {}).items()},

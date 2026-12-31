@@ -285,19 +285,22 @@ operation. `_Copy` works in steps:
 
 1. `_decide` says for every name whose version counts, or refuses. Nothing has changed yet.
 2. `_clear` takes away what gives way. Only then is it asked who still needs a name.
-3. `_declare` adds theirs, and `_check` looks at the whole outcome.
+3. `_declare` adds theirs, and `_check` looks at the whole outcome. Among others, everything that is
+   still declared must have all it names.
 4. Runs and failures are attached, and the new shapes are recorded.
 
 All this is one transaction. Copied bytes and logs stay hidden (`Blobs.staging`) until its last step, so
-a refused import leaves nothing behind.
+a refused import leaves nothing behind. The files get their names just before the commit. If the process dies
+between the two, the records are unchanged but some files can be there already. An import
+inside `study.edit()` is refused, because a caught error there could keep half of it.
 
 Withdrawals are not compared. `imported.withdrew` marks those that an import made, and
-only these can end with an import. `withdraw` and `restore` clear the mark. The digest of a file
+only these can end with an import, which then reports it. `withdraw` and `restore` clear the mark. The digest of a file
 is recorded too, because the same file lies in another place in every part. A new kind of record has to find its place in
 a shape or get a rule of its own.
 
 A part takes these records along, so it can go on importing where its original would. Studies from
-before format 12 lack them, and `_brought` works them out from the runs once.
+before format 12 lack them, so what is there counts as made here.
 `tests/unit/test_imports.py` checks all this with random work on both sides.
 
 Runs are copied in the order they were recorded, because of several equal runs the latest is reused.

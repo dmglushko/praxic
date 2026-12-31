@@ -480,6 +480,7 @@ def imported(r):
         yield (f"This version was taken at {older['taken']}, and the last import brought one from {older['last']}. "
                "What changed in between is as it was before, including withdrawals")
     for key, label in (("kept_from_here", "Changed here, so yours stays"),
+                       ("no_longer_withdrawn", "Withdrawn by an earlier import, and not any more"),
                        ("replaced_results", "Results of runs here that theirs replaced"),
                        ("came_back", "Removed here, but there again now. Withdraw what should not count"),
                        ("no_longer_there", "Gone there, but still here"),

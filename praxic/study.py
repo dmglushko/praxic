@@ -1636,8 +1636,7 @@ class Study(Graph):
         copies = {r["content"]: name for name, r in self.records.data.items() if r["content"]}
         used = [(name, run, run["digest"]) for name in self.names() if (run := self.run_of(name))]
         # A result can be out of date, and a plan still know where to get it from.
-        made = [d for op in self.operations("execute") for d in op["outputs"].values()]
-        for name, run in parts.reusable(self, made).items() if made else ():
+        for name, run in parts.reusable(self, self.operations()):
             used.append((name, run, run["outputs"][self.producer(name)["port"]]))
         for name, run, key in used:
             copies.setdefault(key, name)
