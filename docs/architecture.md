@@ -65,11 +65,13 @@ The manifest stores a batch format, separate from the study format. Raise it
 with any new setting, so that a worker which would ignore the setting stops.
 
 A pool's `entries/1`, `entries/2` and so on are write-once hard links.
-Each links the manifest of `additions/POOL.N`, a departure naming one
+Each links the manifest of `additions/ATTEMPT/POOL.N`, a departure naming one
 Slurm slot, or an empty JSON object that closes admission. Addition
 numbers can skip departures. Under the claim, a client stages a complete
-batch, reserves its operations in the records and then links the entry. If it
-dies before the reservation, the next addition clears the directory. If it
+batch, reserves its operations in the records and then links the entry. Every
+attempt has a directory of its own, which the manifest and the records name. So a client that
+was wrongly declared lost cannot touch the addition that took its place. If it
+dies before the reservation, its directory stays unused. If it
 dies after it, the next client retries the link, or withdraws the batch if a departure
 or close won. Recovery accepts equal
 bytes after a copy loses hard links. If recovery fails, the pool needs attention.
@@ -151,7 +153,10 @@ see `workflow/state.py`:
 | `claim` | The one process, on any machine, that may change pools and stored copies now |
 
 A change of the records can be refused as a whole, but moving or deleting a file
-cannot be undone. So only the holder of the **claim** does that. Taking it is a change like
+cannot be undone. So only the holder of the **claim** does that. The one exception is a new pool. Its folder is
+new, so nobody else can touch it, and the change that adds its rows also reserves its operations. If someone
+else has them by then, or deleted copies since the plan was made, nothing is added, the folder goes, and
+the plan is made again. While a pool is active, no copies are deleted. Taking the claim it is a change like
 any other, so one machine gets it. Processes of one machine also wait for each other
 [in turn](../praxic/graph/architecture.md#changes-from-several-machines). A holder counts as gone
 only if it ran on this machine, in this process namespace, and we can see that it no longer does. Everyone
@@ -166,18 +171,20 @@ behind, the next caller on this machine removes it.
    about to go. An edit that began before the mark loses the race for its number and starts again.
 2. The copies move to `.praxic/aside/CLAIM`.
 3. Another change takes the mark away. It can only succeed if the claim is still ours.
-4. Only now the copies are deleted. If step 3 is refused, they move back. If the process was lost, the next
-   holder of the claim moves them back.
+4. Only now the copies are deleted, each by its name. If step 3 is refused, they move back. If the process was
+   lost, `take-over` moves them back, or else the next holder of the claim. The lost process may wake and move one
+   more, so they are brought back one by one, and only an empty folder is removed.
 
 Both changes also make every other process read the records again, so a plan from before does not
 count on copies that are gone. Praxic opens the copies that a run needs, because a network filesystem can still list deleted ones.
 
-`run` and `collect` first **look** without a claim. As long as they find nothing to change, that is all, and a poll
-leaves no file behind. The first change that they would make, to records or files, raises
-`NeedsClaim`, and they start again with a claim. So everything on the way to a file step
+All calls about pools first **look** without a claim. As long as they find nothing to change, that is all, so a poll or
+a mistyped name leaves no file behind. The first change that they would make, to records or files, raises
+`NeedsClaim`, and they start again with a claim. If they are refused and the study changed as they
+looked, they may have seen half of a change, so they also start again. So everything on the way to a file step
 must call `still_ours` before it.
 
-A pool remembers the name of its Slurm cluster. Another cluster can use the same job numbers, so from there
+A pool remembers the name of its Slurm cluster, as Slurm gave it in the reply to `sbatch`. Another cluster can use the same job numbers, so from there
 the queue is not asked and nothing is cancelled. Only a person can confirm that the jobs ended.
 
 A report counts as delivered only after it was returned or printed and the claim was given back.

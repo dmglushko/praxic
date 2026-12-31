@@ -715,7 +715,19 @@ what follows is in the [graph architecture](../praxic/graph/architecture.md#chan
   it away and only then puts the new one in place, so the name is free for a moment.
 - **File locks decide nothing.** Processes of one machine take turns through a name in the
   memory of their kernel, which only saves repeated work.
-- **Pools and stored copies need a claim.** Moving a file cannot be refused afterwards, so one
+- **A long change asks others to wait**, with a note in a file. Two reviewers wanted to remove it, so
+  we measured without it. A change that took 1 s did not get through in 30 s while one other
+  machine changed something twice a second. With the note it took 1 to 2 s.
+- **Copies prove themselves.** The name of a full copy holds the checksum of its bytes and of the change
+  it belongs to, so a damaged or foreign one only costs time. A sound copy of a change that is not there
+  shows that the study lacks files, and then nobody goes on by accident.
+- **An older study is upgraded before the change, not with it.** The first version did both at once, and
+  overwrote a change that another machine made in between.
+- **Nobody signs what they did not see.** `judge` and `confirm` are the only changes in which a person
+  vouches for words. So they are refused, not repeated, if those changed.
+- **Starting a run or a submission needs no claim.** Its folder is new, and the change that reserves the
+  operations decides who gets them. This also saved half of the changes of a `run`.
+- **Changing pools and deleting stored copies needs a claim.** Moving a file cannot be refused afterwards, so one
   process does this at a time. If its machine is lost, waiting forever and
   damaging the work of a slow machine are the only choices Praxic has by itself. So a person
   confirms with `take-over`. After a wrong confirmation the records stay right, and deleted
@@ -726,10 +738,16 @@ what follows is in the [graph architecture](../praxic/graph/architecture.md#chan
   so only the one that has the jobs can say if they ended.
 
 It costs one small file per change, which takes 4 KB on most disks. A `run` of a single command
-makes 8 changes, and looking for news makes none. After 5000 changes, a change takes 16 ms
-instead of 12, and opening the study 46 ms instead of 19. If the number of files
-becomes a problem, a command that a person runs while nobody uses the study could start
-it anew from one full copy.
+makes 4 changes: reserve the operation, take the claim, import the result, and archive the pool
+together with giving the claim back. Looking for news, and calls that are refused, make none. After 5000 changes on a
+local disk, a change took 15 ms instead of 12, and opening the study 7 ms instead of 3.
+
+**We keep all numbers for now, but the files could be packed later.** They are in folders of 1000, and a
+full folder never gets another file. One process, with the claim, could write all changes of
+a full folder into one pack that lists their ids, and delete the files once the pack is on disk.
+That makes numbers free again, so a writer would have to look for a pack right after its link. A
+number can only become free after the pack is there, so a late writer always finds it and knows that
+it was late. This changes what every client must do, so it needs a new format.
 
 We rejected:
 

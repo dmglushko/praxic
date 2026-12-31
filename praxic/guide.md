@@ -503,7 +503,8 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 ## Storage
 
 `.praxic/` stores the records in `changes/` and content-addressed `blobs/`.
-`changes/` keeps a small file for every change. `copies/` only saves time and can be deleted.
+`changes/` keeps a small file for every change. `copies/` only saves time and can be deleted, for example
+when your disk quota is full and `clean` is refused.
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
   `praxic clean` removes unreferenced earlier runs. Finish collecting all
   batches before `drop` or `clean`.
@@ -527,6 +528,8 @@ over a shared filesystem with hard links, such as NFS or Lustre.
 - A change that another machine overtook is made again on the new state, or refused
   as a whole. Only `with study.edit():` blocks need your help: catch
   `praxic.Conflict` and run the block again.
+- `judge` and `confirm` are refused if someone changed the claim or its evidence during the call. Look at it
+  again, and call again if you still agree.
 - One process at a time changes pools and stored copies (`run`, `submit`, `add`,
   `collect`, `cancel`, `drop` and `clean`). Others get `Busy` with its host and PID
   after a short wait. Try again. Commands of a `run` do not hold this up, and
@@ -546,7 +549,8 @@ example with a common group, `chmod g+s` on the folder and `umask 002`.
 
 Never delete or replace files in `.praxic/changes`, also not old ones, and keep all of them when you copy
 or move a study. Copy while nobody changes it. Try a new cluster first with
-`python3 -B -m tests.two_nodes` from a checkout of Praxic, which explains itself with `--help`.
+`python3 -B -m tests.two_nodes` from a checkout of Praxic. It needs an empty folder, submits nothing, and
+explains itself with `--help`.
 
 ## Hand over and combine
 

@@ -120,14 +120,19 @@ A removed template is only marked. It goes when no operation uses it any more.
 
 ## Changes from several machines
 
-`.praxic/changes` has one file per change. `0` is the SQLite database that the study started
-with, and `1`, `2`, `3` and so on hold the SQL statements of one `edit` block each. A file is
+`.praxic/changes` has one file per change, in folders of 1000: change 1234 is `changes/1000/1234`. `changes/0/0`
+is the SQLite database that the study started with, and the others hold the SQL statements of one `edit` block each.
+Each begins with its id, which is a checksum of the rest, and names the id of the change before. A file is
 complete before it gets its name, and is **never changed, replaced or deleted** afterwards.
 Nobody opens a SQLite file that another process writes, so SQLite's locks and
 journals do not matter.
 
-`.praxic/copies` has a full copy now and then, such as `64-ID.db`, where the ID is that of change 64.
-It spares readers the changes before it. The newest two are kept, and none is needed.
+Creating a folder opens no race: making it twice is harmless, nobody ever removes one, and which change counts
+is still decided by the link. Whoever links a file also asks the disk to confirm both folders.
+
+`.praxic/copies` has a full copy now and then, such as `64-ID-CHECKSUM.db`, where the ID is that of change 64.
+It spares readers the changes before it. The newest two are kept, and none is needed. The checksum covers the
+number, the ID and the bytes, so a damaged copy, or one of another state or study, is ignored.
 
 Whoever makes a change writes it to a temporary file and links that to the next
 number. **We rely on one thing: of several machines that link the same name, one
@@ -147,29 +152,36 @@ What follows from this:
 - **The filesystem breaks its promise.** Each change names the one before it, so the next one
   does not fit. Everybody stops with an error. We notice this, but one change is lost.
 - **Someone replaces the study while it is open.** Every look checks the id of the last change we know.
-- **A file is missing in a copy.** Nobody adds a number if a later one is there but the one before is not.
+- **Files are missing in a copy of the study.** Whoever opens a study lists all numbers. If one is missing after
+  the full copy that we start from, nothing can be read. If it is before that, everything can be read, but
+  no change is accepted. If we have a sound full copy of a change that is not there, the last changes are missing.
+- **A file is damaged.** Its checksum does not fit. `verify` reads all of them.
 
 Saved, confirmed by the disk, and tidied up are three things. After the link the change
 is saved, and no later problem may say otherwise. If the disk does not confirm the
 directory, the error says that the change was saved but may not survive a power
-failure. Problems with full copies and temporary files are ignored.
+failure. If one attempt to link had an unclear outcome, no later error can prove that nothing was saved, so then the
+error says that we cannot tell. Problems with full copies and temporary files are ignored.
 
 Processes of one machine also take turns, through an abstract socket name in the memory of their
-kernel. A long block leaves a note that asks others to wait up to 10 seconds. Both
+kernel. A long block leaves a note, `changes/.next`, that asks others to wait up to 10 seconds. Without it, a change
+that takes a second might never get through while others are busy. Both
 only save repeated work, so if one is not possible, everything goes on without it.
 
 A method with `@change` can run again after a conflict. So it may only change records and
-files that are harmless to write twice. Statements must do the same on every machine:
-no random values, times or paths computed by SQL. Moving and deleting files needs
+files that are harmless to write twice. If a person vouches for something, take what they could see
+before the method, and refuse inside it if that changed, as `judge` does. Statements must do the same on every machine:
+no random values, times or paths computed by SQL. `execute` refuses those that could differ, and `RETURNING`. Moving and deleting files needs
 [the claim](../../docs/architecture.md#the-workflow-manager).
 
 SQLite itself tells us which statements write: the private database is read-only, except while
 `execute` records a statement. So a write that others would not get cannot happen unnoticed.
 
 A study in format 9 to 11 is read from `study.db` without touching it, also if a
-write was interrupted. The first change saves it as `study-format-N.db` and as `changes/0`,
-and leaves a `study.db` that older versions refuse. Until all of that is done, the
-process goes on with the older study in memory.
+write was interrupted. The first change saves it as `study-format-N.db` and as `changes/0/0`,
+and leaves a `study.db` that older versions refuse. All of that happens before the `edit` block starts, so the block sees
+what others have changed since. A call that is refused or changes nothing leaves the study as it was. If an older version still
+wrote to `study.db` after `changes/0/0` was there, that state is kept under another name and an error says so.
 
 ### To add a table or a column
 

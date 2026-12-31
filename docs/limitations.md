@@ -98,10 +98,17 @@ limits on CPUs, memory and concurrent jobs per user.
   it afterwards and stops, and one of the two changes is lost. **So far this is only tested
   with simulated machines on one computer**, not between real nodes and not with two users. Run
   [`tests/two_nodes.py`](../tests/two_nodes.py) on two nodes before relying on your filesystem.
-- **A study keeps a small file for every change**, about 4 KB each on most disks. A `run` of one
-  command makes 8, so 1000 separate runs take 8000 files. Mind a limit on the
-  number of files. One `run` or `submit` of many results needs far fewer, and so does one
-  `study.edit()` block for many changes in Python.
+- **Many separate runs make many files.** Declaring one command and running it alone adds about
+  23 files and folders: 5 changes, stored copies of its input and result, and 16 in `history/`. So 1000 separate
+  runs take 23,000. Mind a limit on the number of files. One `run` or `submit` of many results needs far
+  fewer, and so does one `study.edit()` block for many changes in Python. The 16 in `history/` are the folder
+  of the pool with six folders in it, the commands (`manifest.json`), the report, what the machine offered
+  (`capacity.json`), the mark that the run ended, the entry that closed the pool, and for each command who took it, its result and
+  its log, and one for the worker. They are separate because workers write them at the same time. Once a
+  pool is in the archive, everything but the logs could be joined into one file. Praxic does not do that yet.
+- **If your disk quota is full, `clean` and `drop` fail too**, because they first have to save changes. Delete
+  the folder `.praxic/copies`, which is always safe, and try again. If that does not free enough,
+  make room outside the study. Never delete anything in `.praxic/changes`.
 - **"Nothing was changed" is about the records.** A refused change can still have stored a copy
   of an input, or brought back one that was dropped. That is harmless, and `clean` removes it.
 - **Changes from another machine can show up late**, on NFS up to about a minute. Until
@@ -111,6 +118,11 @@ limits on CPUs, memory and concurrent jobs per user.
   tells a lost machine from a slow one. After a wrong confirmation, a process that still runs
   is refused at its next change, and copies that it was deleting come back. Another file step that
   it was in the middle of can still happen, such as moving a pool to the archive.
+- **`judge` and `confirm` only notice changes during the call.** If someone changed the claim or its evidence
+  after you looked but before you called, your judgment is about the new state. Read them again right before.
+- **Do not export into the same folder from two processes.** `save` then can mix their files.
+- **Progress compares clocks.** How long ago a worker on another machine was active can be wrong if the clocks
+  differ. Nothing is decided by it.
 - **Restarted containers, and machines on a network disk,** look like other machines
   after a restart. Confirm there too. Virtual machines cloned while running can look like one machine.
 - **A local pool can only be managed where it runs**, on the same machine and in the same process
@@ -118,15 +130,17 @@ limits on CPUs, memory and concurrent jobs per user.
   before using `collect POOL --confirm-ended`.
 - **A process that you stop with Ctrl-Z in the middle of a change** makes others on the same machine
   wait and then fail with `Busy`. Continue or end it. Other machines go on.
-- **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name.
+- **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name, and
+  refuses to submit to another cluster, for example with `--clusters` or `SBATCH_CLUSTERS`.
   It cannot do so if `scontrol show config` does not work when you submit. Then do not collect the pool from
   another cluster that shares the folder, because that one may know the same job numbers.
 - **Clocks that are wrong by more than an hour** can hide a change of a source file on a network
   filesystem, if it happens within the same clock tick as the change before. On Lustre, the
   machines themselves set the times of files, so `clean` may remove the unfinished
   copy of a machine whose clock is a day behind. That machine then reports an error.
-- **Copy a study while nobody changes it.** `verify` lists missing changes, and Praxic refuses
-  to continue a copy that lacks one.
+- **Copy a study while nobody changes it.** Praxic refuses to change a copy that lacks files of changes, and
+  `verify` lists them. If only the very last ones are missing, it notices that only
+  if `.praxic/copies` has a full copy of a later state. Otherwise the copy looks like an older state of the study.
 - **Do not merge two copies of a study** with a synchronization tool. If both changed, their files have the same
   names. Praxic usually notices that and stops, but it cannot join them. Use `import`.
 
@@ -143,7 +157,9 @@ limits on CPUs, memory and concurrent jobs per user.
   `.praxic/batches` and remove `.praxic/active-pools.json` or `.praxic/unreported`.
 - **Stop older versions on other machines before the first change with this one.** That
   change moves the records of a study in format 9 to 11 to format 12, and older versions
-  refuse it from then on. Praxic sees an older version at work only on the same machine.
+  refuse it from then on. Praxic sees an older version at work only on the same machine. If one still
+  wrote to the old file after the move, its changes are kept in `study-format-N-changed-later-ID.db`, and
+  an error says so once. They are not in the study.
 - **A pool that Praxic cannot read** holds up the work it contains, and
   `collect` without a name ends with an error after collecting the others. Wait or
   restore the files. Otherwise verify that it stopped and use
@@ -310,7 +326,7 @@ limits on CPUs, memory and concurrent jobs per user.
 - **No self-contained export** of a result or study with its evidence.
   Copy the study and any external files listed in `praxic --json verify`.
   Preserve relative paths, including sibling directories.
-- **Studies in formats 9 and 10** can be read. The first change makes them format 11,
+- **Studies in formats 9 to 11** can be read. The first change makes them format 12,
   which earlier versions refuse, so finish and collect their batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
