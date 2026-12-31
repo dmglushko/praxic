@@ -13,6 +13,11 @@ During the random machine check, another machine finished an upgrade while
 the implementation agent's process checked for old pools. A test now
 causes that exact order and checks that both edits survive.
 
+An import reviewer found that discarding changes kept obsolete names in a
+whole copy and lost tags on omitted data from a nested import. The
+implementation agent reproduced both and checked the corrected imports,
+including local hiding choices and decisions followed only here.
+
 The implementation agent checked the two ways to revisit an imported
 experiment. An ordinary import kept a locally chosen refinement. Discarding
 the changes removed it, and outside work that still needed it prevented

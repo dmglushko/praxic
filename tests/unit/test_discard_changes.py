@@ -58,6 +58,76 @@ class DiscardChanges(Refinement, PartCase):
         self.assertNotIn("up/mine", mine.names())
         self.assertNotIn("up/copy", mine.templates())
 
+    def test_a_whole_extract_removes_what_disappeared_since_the_last_import(self):
+        s, mine = self.study, self.mine
+        s.value("a", 1)
+        s.value("b", 2)
+        self.bring()
+        s.remove("b")
+        whole = self.take()
+        ordinary = mine.import_study(whole.root, "up")
+        self.assertIn("--discard-changes", str(ordinary.get("warnings")))
+        report = mine.import_study(whole.root, "up", discard_changes=True)
+        fresh = self.fresh("fresh")
+        fresh.import_study(whole.root, "up")
+        self.assertEqual(mine.names(), fresh.names())
+        self.assertEqual(report["removed"], ["up/b"])
+
+    def test_a_selected_part_spares_tags_and_hiding_on_an_omitted_nested_import(self):
+        s, mine, more = self.study, self.mine, self.fresh("more")
+        s.value("a", 1)
+        self.bring()
+        more.value("b", 2)
+        more.tag("tb", "b")
+        mine.import_study(more.root, "up/more")
+        mine.tag("up/more/tb", hide=True)
+        mine.tag("up/local", "up/more/b", hide=True)
+        tags = mine.tags()
+        report = mine.import_study(self.take("a").root, "up", discard_changes=True)
+        self.assertEqual(mine.read("up/more/b"), b"2")
+        self.assertEqual(mine.tags(), tags)
+        self.assertEqual(report["removed"], [])
+
+    def test_the_same_decision_followed_only_here_is_replaced(self):
+        s, mine = self.study, self.mine
+        s.template("pick", "cp {x:path} {next}", outputs=["next"], chooses="next")
+        s.value("steps", [{"use": "copy", "name": "step", "values": {"x": 1}, "outputs": {"o": "out"}}])
+        s.use("pick", name="decide", inputs={"x": "steps"}, outputs={"next": "decision"})
+        s.run()
+        self.assertEqual(self.state("decision"), "not followed")
+        self.bring()
+        self.copy(mine, "up/copy")
+        mine.run("up/decision")
+        self.assertEqual(mine.show("up/decision")["state"], "current")
+        report = self.bring(discard_changes=True)
+        self.assertEqual(mine.show("up/decision")["state"], "not followed")
+        self.assertEqual(report["replaced"], ["up/decision"])
+        self.assertEqual(self.bring(discard_changes=True)["replaced"], [])
+
+    def test_an_already_removed_template_goes_with_its_last_local_step(self):
+        mine = self.mine
+        self.study.value("n", 1)
+        self.bring()
+        self.copy(mine)
+        mine.use("copy", name="up/try", inputs={"x": "up/n"}, outputs={"o": "up/out"})
+        mine.remove_template("copy")
+        self.assertIn("copy", mine.templates())
+        self.bring(discard_changes=True)
+        self.assertNotIn("copy", mine.templates())
+
+    def test_no_hint_when_the_tag_difference_is_outside_the_prefix(self):
+        s, mine = self.study, self.mine
+        s.value("x", 1)
+        s.tag("t", "x")
+        self.bring()
+        mine.tag("up/t", mine.value("outside", 2))
+        mine.value("up/extra", 3)
+        report = self.bring()
+        self.assertEqual(report["kept_tags"], ["up/t"])
+        self.assertNotIn("--discard-changes", str(report))
+        mine.untag("up/t", "up/x")
+        self.assertIn("--discard-changes", str(self.bring()))
+
     def test_an_outside_user_prevents_removal_but_an_input_may_change(self):
         s, mine = self.study, self.mine
         s.value("n", 1)

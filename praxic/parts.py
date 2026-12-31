@@ -352,11 +352,14 @@ class _Copy:
                                     "it here first")
         self.back |= {n for n in self.take if n in self.base and n not in self.mine}
 
+    def _would_remove(self, name):
+        """What discarding changes removes if it is absent from the source."""
+        return name.removeprefix(TEMPLATE).startswith(self.prefix + "/") and not (self.partial and name in self.base)
+
     def _discard(self):
         """Replace the prefix. A part leaves out some names that an earlier import brought."""
         here, prefix = self.here, self.prefix + "/"
-        self.removed = {n for n in self.mine.keys() - self.theirs.keys()
-                        if n.removeprefix(TEMPLATE).startswith(prefix) and not (self.partial and n in self.base)}
+        self.removed = {n for n in self.mine.keys() - self.theirs.keys() if self._would_remove(n)}
         fields = ("about", "withdrawn", "run", "failure")
         for name in self.mine.keys() & self.theirs.keys():
             mine, theirs = self.mine[name], self.theirs[name]
@@ -552,8 +555,7 @@ class _Copy:
                                         "else. Remove it first")
                 records.put_rule(**{**one, "id": None, "owner": name, "claim": claim,
                                     "given": {p: self.renamed(d) for p, d in one["given"].items()}})
-        if not self.discard_changes:
-            here._sweep_templates([*self.templates, *(n for n in self.take if n.startswith(TEMPLATE))])
+        here._sweep_templates([*self.templates, *(n for n in self.take if n.startswith(TEMPLATE))])
 
     def _decision(self, name):
         """The name under which it was decided about this operation of theirs. For a judgment or proof, its claim."""
@@ -648,14 +650,24 @@ class _Copy:
                 actual[tag].add(name)
         self.kept_tags = {tag for tag, row in incoming.items()
                           if here.tags.get(tag) != row or actual[tag] != wanted_by_tag[tag]}
+        # A tag used outside the import can still differ after discarding local changes.
+        self.local_tag_changes = any(
+            here.tags.get(t) != incoming[t] or any(n in self.source or self._would_remove(n)
+                                                  for n in actual[t] ^ wanted_by_tag[t])
+            for t in self.kept_tags)
 
     def _discard_tags(self):
         """Replace assignments on the incoming data alone. A tag can also hide data outside the import."""
         here, there = self.here.records, self.there.records
         prefix = self.prefix + "/"
         incoming = {prefix + tag: row for tag, row in self.records.tags.items()}
-        keep = {prefix + t for n, row in self.brought.items() if self.partial and n not in self.theirs
-                and row["prefix"] == self.prefix for t in row["was"].get("tags", ())}
+        keep = set()
+        if self.partial:
+            # Omitted data can also carry local tags or belong to a nested import.
+            for n, row in self.brought.items():
+                if n.startswith(prefix) and n not in self.theirs:
+                    keep.update(row["prefix"] + "/" + t for t in row["was"].get("tags", ()))
+                    keep.update(here.tagged.get(n, ()))
         for tag in list(here.tags):
             if not tag.startswith(prefix) or tag not in incoming and tag in keep:
                 continue
@@ -756,7 +768,10 @@ class _Copy:
         for name in self.take:
             if name in self.source and self.theirs[name]["is"][0] == "result" and name not in self.kept:
                 said = self.source[name]["followed"]
-                records.put_data(name, followed=choices.renamed(said, self.prefix) if self.prefix else said)
+                followed = choices.renamed(said, self.prefix) if self.prefix else said
+                if self.discard_changes and name in self.mine and records.data[name]["followed"] != followed:
+                    self.replaced_here.add(name)
+                records.put_data(name, followed=followed)
 
     def _brought_run(self, op, port):
         """The run that the last import brought for this output, whatever the result was called then."""
@@ -876,7 +891,7 @@ def bring(study, folder, prefix, *, discard_changes=False):
 
             def compare(discard_changes):
                 copy = _Copy(study, other, records, logs, renamed=renamed, placed=placed, project=project,
-                             prefix=prefix, partial=bool(note) if discard_changes else partial,
+                             prefix=prefix, partial=partial,
                              taken=taken, discard_changes=discard_changes)
                 copy.write()
                 return copy, copy.report()
@@ -892,7 +907,7 @@ def bring(study, folder, prefix, *, discard_changes=False):
 
             def bring_records():
                 copy, report = compare(discard_changes)
-                if not discard_changes and (copy.kept or copy.kept_tags or (report["gone"] and not note)):
+                if not discard_changes and (copy.kept or copy.local_tag_changes or (report["gone"] and not partial)):
                     trial = alternative()
                     if trial and (trial["replaced"] or trial["removed"]):
                         report["warnings"] = [hint]

@@ -1119,14 +1119,19 @@ templates, decisions, claims, notes, withdrawals and tags, including which data
 are hidden. The report lists the names `replaced` and `removed`. There is no
 backup. Earlier runs remain available for reuse as usual until `clean`.
 
-If the folder is an extracted part, names it omits that came from earlier
-imports stay. Your own additions under the prefix still go. A rule or judgment
-does not acquire new evidence or a confirmation by importing.
+A whole copy made with `extract FOLDER` counts as the whole study.
+A selected part, even if copied again, leaves omitted names from earlier
+imports in place with their tags. If a tag also comes with the part, its
+hiding setting applies wherever you use that tag. Your own additions under
+the prefix still go. Importing gives a rule or judgment no new evidence
+or confirmation.
 
 Work outside `base/` stays. Its results can become out of date if an input
-changes. If it would lose an input, a template or a tag, Praxic names the
-dependency and refuses the import. Change that dependency first. Collect any
-unfinished work on the affected steps before discarding changes.
+changes. An outside decision becomes `not followed` if a step it chose under
+`base/` disappears. If outside work would lose an input, a template or a
+tag, Praxic names the dependency and refuses the import. Change that
+dependency first. Collect any unfinished work on the affected steps before
+discarding changes.
 
 #### Files and tags
 
