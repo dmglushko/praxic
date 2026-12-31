@@ -17,7 +17,10 @@ promise to the other modules lives next to their code, along with their goals
 | `workflow/state.py` | What clients know about pools, in the tables of `study.db` |
 | `workflow/pools.py` | Decides whether each planned worker is alive, ended or unknown |
 | `workflow/failures.py` | Last collected failures and where their logs are |
-| `workflow/slurm.py` | Starts workers with `sbatch` and finds their jobs again |
+| `workflow/submission.py` | Sizes slots, writes launch scripts and records each request before submitting |
+| `workflow/machines.py` | Loads installed adapters and represents what the machine reported |
+| `workflow/adapter_process.py` | Runs each installed adapter call with a time limit and a private reply channel |
+| `workflow/slurm.py`, `workflow/delftblue.py` | Slurm commands and the default site's resource and refusal rules |
 | `lean.py`, `Inspect.lean` | Results into Lean, theorems into the graph |
 | `store.py` | Copies of bytes, named by SHA-256 |
 | `view.py`, `view.html` | The graph as a page |
@@ -28,7 +31,7 @@ promise to the other modules lives next to their code, along with their goals
 
 1. `study.py` puts what the researcher declares into the graph.
 2. `Study._plan` asks the graph what is up to date and finds what must run.
-3. `engine.py` runs these commands as a batch, here or through `slurm.py`.
+3. `engine.py` runs these commands as a batch, here or on allocations requested through a machine adapter.
 4. `batches.py` decides which batches to collect, and has `study.py` import the
    results of each into the graph, which then points to them.
 5. `cli.py` and `view.py` show what the graph says. `lean.py` uses it in proofs, and
@@ -106,13 +109,13 @@ for results. An earlier poll leaves out a result while the entry that it depends
 pool, because a pool can go on for work that waits for us. A command will never get a result if
 its pool ended, or if no worker that is left there can run it or something it needs. A worker reads the
 files of the other pool twice a second and looks at its workers every five seconds. One that signed off
-is done, whatever Slurm says, even if Slurm does not answer or the reply to its submission was lost. Only archiving
+is done, whatever the machine says, even if it does not answer or the reply to its submission was lost. Only archiving
 and releasing the pool still need certainty about the job itself. If a job
-gives no sign of life, the worker asks Slurm at once, then after 5, 10, 20 and 40 seconds and
-later once per lease. One question covers all silent pools, and one entry gives up all inputs that
-are lost. Before a worker gives up, an exclusive probe always makes sure that the result which shows the loss
+gives no sign of life, the worker asks the supplier's machine at once, then after 5, 10, 20 and 40 seconds and
+later once per lease. One question covers all silent pools on the same machine with the same
+adapter digest. One entry gives up all inputs that are lost. Before a worker gives up, an exclusive probe always makes sure that the result which shows the loss
 is really missing, also in an archive. If the probe finds a file, the worker reads it by name, since its
-listing may stay old for a while. Clients use the same judge without asking Slurm or probing,
+listing may stay old for a while. Clients use the same judge without asking the machine or probing,
 because they only show or refuse something and never write a final word.
 
 **Redirects.** After each new batch, and at the end of any other batch change, also one that was refused,
@@ -133,7 +136,9 @@ imports what a batch used before the batch itself, including outputs that
 the other batch was not asked for. The result of that supplier must exist, so if a listing hides it, the collector
 probes for it. It releases nothing in the other pool.
 
-The manifest of a Slurm pool says under `after` whether its jobs wait for the end or only for
+Only Slurm adapters with `slurm_dependencies` can hold jobs in the queue, and only for
+undisputed receipts on that same machine and adapter version. Other waits use the worker's
+time limit. The manifest of a Slurm pool says under `after` whether its jobs wait for the end or only for
 the start of other pools. `Batches._needs` says what must happen before a command, a wait, or the start or end of
 a pool. New work and redirects both search it, so that nothing waits for something that can only happen later.
 
@@ -206,7 +211,17 @@ reservation survives worker death until cleanup. Slurm controls placement
 across its jobs. Ranks can run outside the launcher's process group, so
 termination goes to the launcher first even when its runner dies.
 
-`run` is one worker in the calling process. `submit` starts workers in Slurm jobs.
+`run` is one worker in the calling process. `submit` starts workers through
+one adapter per pool. The default is Slurm with DelftBlue's task and memory
+options. External adapters come from a directory chosen by the caller.
+The pool row and manifest identify the machine so cancellation can still
+reach it with a damaged manifest and workers can poll without SQLite.
+Clients and polling workers check an external file's SHA-256 before executing
+its bytes in a fresh process. The script records the adapter directory for
+workers and redirects output into the pool's logs. Status and archived reports
+need no adapter. The machine, pool and slot are execution facts. They do
+not enter a recipe.
+
 `collect` imports results into the database. Importing twice is harmless, and a
 late result does not replace one that fits the graph better. A poll reads
 one manifest and one listing of results per selected batch. The graph binds
@@ -222,16 +237,15 @@ Clients keep what they know about the pools in `study.db`, see `workflow/state.p
 
 | Table | What it holds |
 | --- | --- |
-| `pool` | Its owner or Slurm jobs, the last unclear request, final job states and which problems reached a caller |
+| `pool` | Its owner or machine and job IDs, the last unclear request, final job states and which problems reached a caller |
 | `batch` | The first batch and the additions of a pool, their operations and what was imported so far |
 | `reservation` | The one batch that holds an operation |
 | `failure` | The last collected failure of an operation |
 
 On the submitting host, a file lock in the study covers changes to the set of
 batches. Create the folder of a pool first, then its rows, and only then start a
-worker or call Slurm. A folder without rows is harmless. It is only a pool again
-if someone names it in `collect`. If anything fails before the first call of
-`sbatch` or the first local worker, the client takes back the rows and the folder. The rows go away once the report is
+worker or request a job. A folder without rows is harmless. It is only a pool again
+if someone names it in `collect`. If anything fails before the first job request or the first local worker, the client takes back the rows and the folder. The rows go away once the report is
 archived and all its problems were delivered. A collector
 interrupted between the archive rename and that change leaves a named archive, which
 the next client recognizes. If a folder is missing without an archive, only the
@@ -240,7 +254,7 @@ them after a queue check where available and an exclusive probe of the missing d
 No result or archive is synthesized. Workers never open the database.
 
 A submitter records its host, PID and start time before releasing the study lock.
-While it waits for Slurm, collectors may import results but cannot recover
+While it waits for a submission reply, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
 From another host nobody can tell, so only slots with known jobs count as clear there. A local launcher
 publishes the same facts in the manifest and the database,
@@ -263,7 +277,7 @@ into the report.
 The batch directory name in each run origin distinguishes successive
 runs of the same operation.
 
-For Slurm, the manifest holds a capacity per planned job, which fixes the slot count.
+For submitted work, the manifest holds a capacity per planned job, which fixes the slot count.
 Before registering, the worker claims `started-N` with a single `os.mkdir`.
 Only an existing marker proves a replay. Conflicting registrations
 prevent additions and count as a pool failure even if all outputs exist.
@@ -272,16 +286,29 @@ before its ID arrives. A fit uses cores times ranks,
 memory and GPUs per node, plus the node count. Submission, additions
 and dispatch use the same test. A local run has one measured capacity.
 
-Before each `sbatch` call the submitter saves the job name, its slot
+Before each allocation request the submitter saves the job name, its slot
 in the job ID list and the requested memory and cores per node. The reply
 replaces this request with the job ID in one step.
 After a crash, a request without a reply keeps the batch open. Later slots
 were certainly never submitted. Collection takes one
-queue snapshot for all selected batches before moving any of them and
-consults accounting for unresolved names and known IDs missing from the
-queue. Array elements and heterogeneous components share the parent ID.
-A record counts for a known ID only if it has the name that Praxic gave the job.
-Otherwise the slot is judged as if Slurm had no record, and the warning gives both names.
+queue snapshot per machine and adapter digest before moving any selected batch.
+An ID on one machine says nothing about another. Submission and recovery
+check other active pools for that ticket on the same machine before saving
+it. The Slurm adapter checks every name reported for an allocation number,
+including during recovery by name. For every adapter the pool saves the
+other name by ticket under `outcomes.disputes`. A successful poll must
+confirm the original name and ticket before the entry can be removed. Accounting alone cannot clear a conflict during an outage.
+A conflict rules out cancelling by number or using that job's state to
+release work. A worker can still report its own exit. Every check during manual confirmation
+vetoes release on seeing a live job under a saved number. Cancellation
+tries the pool stop marker first and passes the expected request name
+with each ticket.
+Unnamed collection can finish healthy pools before reporting adapter errors.
+Automatic collection before new work still checks all selected pools first.
+Slurm also consults accounting for unresolved names and known IDs missing from the queue.
+In the queue, array elements and heterogeneous components share the parent
+ID. In accounting their names can contradict the parent's identity, but
+only the allocation row can establish its end. Job steps have their own names.
 A definite refusal keeps its request and diagnostic,
 ending that slot and those never attempted. Earlier jobs keep their IDs.
 Once this is settled, a client writes the IDs and final job states
@@ -290,25 +317,41 @@ and cannot read the database.
 
 Status, controls, collection and waiting workers use the same test for
 each slot. An identified worker exit, a verified local process exit, a
-terminal job state or explicit confirmation can end it. An active queue
-entry or local process wins even after a previous worker signed off.
+terminal record from the machine or explicit confirmation can end it.
+After a definite refusal or an end before startup, Praxic publishes a
+file at `started-N` in competition with the worker's exclusive directory
+creation. This applies to every poll that saves outcomes, including `add`
+and `cancel`. Praxic's complete marker proves that the worker can never
+start, even after a crash or if the machine later says the job is active.
+A worker claim contradicts a refusal. A recent claim without a registration
+also blocks manual confirmation. A recent heartbeat contradicts a terminal
+record. A terminal record for a silent worker counts with a warning naming
+the job. Automatic collection repeats the warning with the affected
+operations when reporting undelivered failures before a retry. Additions
+check for the same notices on the operations they would actually add.
+A matching live queue entry or local process wins even after a previous worker signed off.
 Nonterminal accounting also keeps the pool alive, but cannot establish
 spare capacity and can be overridden after independent verification while the queue answers.
+In that case a recovered ID is still useful, but a stale state like `RUNNING`
+cannot become the final outcome.
 If the queue cannot be read, active accounting blocks confirmation. Without
 either, confirmation releases the pool and the report says nobody checked.
 A heartbeat from another host within a lease also refuses it, measured with
 the clock of the shared storage. One check looks for such signs before every
 confirmation. `--set-aside` moves a pool that cannot be collected to
-`.praxic/set-aside`. Cancelling and closing never need a known worker. Only
+`.praxic/set-aside`. It keeps the old `jobs.json` and `imported.json` under
+new names and writes fresh copies from the pool records before releasing the work.
+Cancelling and closing never need a known worker. Only
 additions do.
 Missing IDs, failed polls and silence leave the outcome unknown. A slot
 with unknown status keeps its reservation and may still supply existing
 work. Only known available capacity accepts additions. Status reads files
 only. Collection checks the queue before it can archive all slots together.
 
-The database remembers terminal Slurm states, because Slurm forgets old jobs.
-Waiting workers ask the scheduler as described under
-[Waiting for another batch](#waiting-for-another-batch), with a five-second timeout per call.
+The database remembers terminal states, because machines forget old jobs.
+Waiting workers poll as described under [Waiting for another batch](#waiting-for-another-batch).
+Built-in worker queries have a five-second timeout per command. External
+calls have a 1.5-second limit, except for 65 seconds for submission.
 Only login clients register job IDs, resolve lost replies and archive results.
 
 Collection writes the final report, including each addition's own report,
@@ -357,7 +400,9 @@ original, and then renames the folder. It opens the original for reading only.
 A copied run is named by the digest of its contents, so it stays one run however
 often and whichever way it arrives. It cannot find its log by batch any more. The log is stored in
 `.praxic/logs` by digest, and the run or failure names it (`log_copy`, `copies`).
-A failure is tied to its new declaration.
+A failure is tied to its new declaration. Runs keep the machine, pool and slot when recorded.
+Unfinished work appears only in the report, with the machine and what it was waiting for.
+A part has no active pools, job receipts or live waits.
 
 The table `imported` has what each import brought. The next import compares three shapes of
 each name: what was brought, what is here and what comes now. A shape (`_shape` in `parts.py`) holds what

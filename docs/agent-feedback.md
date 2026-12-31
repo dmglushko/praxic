@@ -1,5 +1,64 @@
 # What agents found using Praxic
 
+## Integration checks, 31 December 2026
+
+The implementation agent ran a waiting worker on a test adapter while a
+Slurm stand-in held its input. Both machines issued ticket 1. The worker
+waited for the right pool. An extracted study described the wait, and a
+later copy brought the completed result, machine and log. An upgrade from
+format 9 through main's format 12 kept the tag used to select the work.
+
+A broken `jobs.json` could stop `--set-aside` itself. The recovery tests now
+cover unreadable files, directories and JSON with the wrong shape. The
+originals stay with the pool and the rebuilt record keeps disputed IDs.
+
+## Third adapter review, 31 December 2026
+
+All three reviewers wrote working adapters. The DelftBlue trial passed
+all six parts with CPU, A100 and V100 jobs. Praxic left a renamed job
+alone and its worker stopped through the study folder. The implementation
+agent reproduced a pool that stayed open after that worker signed off,
+a live job missed on a second check, two ways to forget a conflicting
+name and an addition that skipped an unread warning. Local stand-ins now
+cover those cases and cancellation with an unwritable marker.
+
+The final checker found that stale accounting could undo a name conflict
+during an outage. The implementation agent reproduced this and verified
+that installed adapters now keep conflicts too. An interrupted worker
+check leaves unchecked slots unknown. Library errors point to the call
+in the adapter.
+
+## Second adapter review, 31 December 2026
+
+Three reviewers each wrote a working adapter from the example alone.
+One ran a real user service through systemd. The implementation agent
+reproduced a missing warning on an automatic retry, a slot that accepted
+work after startup had been blocked and a copied Slurm script that could
+not wait for shared storage. The new tests cover all three. Checking every
+accounting name also exposed placeholder names in the tests. With the
+researcher's approval, the implementation agent corrected five names in
+the promise fixtures. A foreign job with the same number now blocks
+cancellation and automatic release, even if a matching row appears too.
+
+## Machine adapter trials, 30 December 2026
+
+The implementation agent ran two disposable studies through one workstation
+adapter. A missing reply was recovered from a process receipt after the
+worker finished. Three reviewers tried a spool folder, an HTTP queue and
+a PBS-like farm. The workstation hid a problem with remote workers. An
+installed copy of Praxic's Slurm adapter could leave a lost worker's work
+reserved forever. The implementation agent reproduced this with a simulated
+compute node. Its result now survives a reported memory failure and a
+waiting GPU worker can see the supplier ended.
+
+The implementation agent also reproduced a cancellation that signalled a
+different pool, a query that hung before workers were told to stop, and
+an unavailable adapter blocking collection from other machines. Praxic now
+checks ticket ownership, marks the stop before a bounded query and imports
+independent results. A false end before startup prevents the delayed script
+from running. A silent worker that already started still requires an accurate
+terminal report. All tests used stand-ins.
+
 ## Graph access, 29 December 2026
 
 An audit found that listing a GPU study took 2,445 lines. On a read-only

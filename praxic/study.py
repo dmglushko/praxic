@@ -30,7 +30,7 @@ from .graph import (
     split,
 )
 from .store import Blobs, Error, argument, digest, dumps, hash_file, report_read_errors
-from .workflow import engine, failures, slurm, supplies
+from .workflow import engine, failures, machines, slurm, submission, supplies
 from .workflow.batches import Batches, Commands, summarize
 
 _HOLE = engine.HOLE
@@ -1124,7 +1124,8 @@ class Study(Graph):
         self.batches.require_startable(folder.name, commands)
         with self.batches.unstarted(folder):
             batch = self._write_batch(commands, partition, folder=folder, **options)
-            self.batches.register(batch, commands.order, owner=engine.load(batch).get("owner"))
+            manifest = engine.load(batch)
+            self.batches.register(batch, commands.order, owner=manifest.get("owner"), machine=manifest.get("machine"))
             self._pass_on(report, batch.name, commands)
         return batch
 
@@ -1142,9 +1143,9 @@ class Study(Graph):
                           if (op := self.producer(key))}
         return self.batches.settle(self._import, operations)
 
-    def submit(self, *targets, workers=None, fresh=False, idle_seconds=0, dry_run=False, select=None,
+    def submit(self, *targets, machine="slurm", workers=None, fresh=False, idle_seconds=0, dry_run=False, select=None,
                include_hidden=False, **allocation):
-        """Run on Slurm. The project must be on a filesystem the nodes share.
+        """Submit to a machine (default Slurm). The project must be on a filesystem the nodes share.
 
         Each job is a worker that takes operations until none are left. Call
         ``collect`` for the results. Pass job options directly for automatic
@@ -1152,15 +1153,18 @@ class Study(Graph):
         Preview requests from collected results with dry_run=True.
         """
         _check_idle(idle_seconds)
-        profiles = slurm.profiles(workers, **allocation)
+        adapter, ref = machines.load(machine)
+        profiles = submission.profiles(adapter, workers, **allocation)
         gpu = [p for p in profiles if workers is None or p.get("gpus")]
         partition = sorted({name for p in gpu for name in p["partition"].split(",")}) if all(
             p.get("partition") for p in gpu) else []
         if dry_run:
             aim = self._work(targets, select, include_hidden)
             plan = self._plan(fresh=fresh, aim=aim)
-            report = {"dry_run": True, **self._plan_report(plan), "requests": [],
+            report = {"dry_run": True, "machine": ref, **self._plan_report(plan), "requests": [],
                       "basis": "Collected results only. Actual submission collects first and may skip or refuse work."}
+            self._warn_gpu_reuse(report, partition, ref, (k for k in plan["goals"] if k in plan["available"]),
+                                 preview=plan["reused"])
             if plan["run"]:
                 commands = self._tasks(plan, dry_run=True)
                 report["run"] = commands.order
@@ -1176,13 +1180,13 @@ class Study(Graph):
                     return self._about(report, aim, plan)
                 self._say_waits(report, commands)
                 batch = self.home / "batches" / "<POOL>"
-                _, condition = self._start_after(batch, commands, profiles)
+                _, condition = self._start_after(batch, commands, profiles, ref, adapter)
                 try:
                     self.batches.require_startable(batch.name, commands)
                 except Error as exc:
                     report.setdefault("warnings", []).append(f"This would be refused as things are. {exc}")
-                report["requests"], _ = slurm.requests(
-                    batch, commands.tasks, profiles=profiles, automatic=workers is None,
+                report["requests"], _ = submission.requests(
+                    adapter, batch, commands.tasks, profiles=profiles, automatic=workers is None,
                     after=condition)
             return self._about(report, aim, plan)
         with ExitStack() as submitting:
@@ -1192,27 +1196,30 @@ class Study(Graph):
                 plan = self._plan_and_reuse(aim, fresh=fresh)
                 report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
                           "unchanged": plan["unchanged"], **({"warnings": warnings} if warnings else {})}
-                self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+                self._warn_gpu_reuse(report, partition, ref, (k for k in plan["goals"] if k in plan["available"]))
                 self._about(report, aim, plan)
                 if not plan["run"]:
                     return report
                 commands = self._commands(plan, targets)
                 self._say_waits(report, commands)
                 batch = engine.new_pool(self.home)
-                after, condition = self._start_after(batch, commands, profiles)
-                slots, capacities = slurm.requests(
-                    batch, commands.tasks, profiles=profiles, automatic=workers is None, after=condition)
+                after, condition = self._start_after(batch, commands, profiles, ref, adapter)
+                slots, capacities = submission.requests(
+                    adapter, batch, commands.tasks, profiles=profiles, automatic=workers is None, after=condition)
                 with self.batches.unstarted(batch):
                     self._new_pool(report, commands, partition, idle_seconds=idle_seconds,
-                                   folder=batch, capacities=capacities, after=after)
-                    submit = submitting.enter_context(self.batches.submission(batch, self._import))
+                                   folder=batch, capacities=capacities, after=after,
+                                   machine=ref, slurm_steps=adapter.slurm_steps)
+                    submit = submitting.enter_context(self.batches.submission(batch, self._import, adapter, ref))
             ids = submit(slots)
         return {**report, "batch": batch.name, "pool": batch.name,
-                "operations": commands.order, "jobs": ids}
+                "machine": ref, "operations": commands.order, "jobs": ids}
 
-    def _start_after(self, batch, commands, profiles):
+    def _start_after(self, batch, commands, profiles, ref, adapter):
         """What holds back the jobs of a new pool. Your own --dependency wins."""
-        return ({}, None) if slurm.conditional(profiles) else self.batches.start_after(batch, commands)
+        if not adapter.slurm_dependencies or slurm.conditional(profiles):
+            return {}, None
+        return self.batches.start_after(batch, commands, ref)
 
     def close_pool(self, pool):
         """End idle waiting and additions. Workers finish accepted batches."""
@@ -1226,13 +1233,14 @@ class Study(Graph):
             raise Error("Name the results to add")
         root, parts, capacity = self.batches.open_pool(pool)
         partition = parts[root].get("partition")
+        machine = parts[root].get("machine")
         with self.edit():
             aim = self._work(targets, select, include_hidden)
             plan = self._plan_and_reuse(aim, fresh=fresh)
             commands = self._tasks(plan)
             report = {"pool": pool, "batch": None, "operations": commands.order,
                       "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"]}
-            self._warn_gpu_reuse(report, partition, (k for k in plan["goals"] if k in plan["available"]))
+            self._warn_gpu_reuse(report, partition, machine, (k for k in plan["goals"] if k in plan["available"]))
             self._about(report, aim, plan)
             requested = [name for k in plan["goals"] if (name := self.producer(k)["name"]) in commands.asked]
             if not commands.order and requested:
@@ -1245,31 +1253,41 @@ class Study(Graph):
             engine.check_fit(commands.tasks, capacity)
             self.batches.require_startable(pool, commands)
             self._say_waits(report, commands)
+        self.batches.check_retries(set(commands.order))
         number = parts.next_slot
         folder = engine.addition(root, number)
         self.batches.stage(folder)
-        self._write_batch(commands, partition, folder=folder, addition=True)
+        self._write_batch(commands, partition, folder=folder, addition=True, machine=machine)
         self.batches.add(root, folder, number, commands.order)
         self._pass_on(report, folder.name, commands)
         return {**report, "batch": folder.name, "state": "added"}
 
-    def _warn_gpu_reuse(self, report, partition, names):
+    def _warn_gpu_reuse(self, report, partition, machine, names, *, preview=None):
         """A queue choice cannot tell us whether two measurements are comparable."""
-        if not partition:
+        if not partition and not machine:
             return
         if isinstance(partition, str):
             partition = [partition]
         other = {}
         for name in names:
-            run = self.run_of(name)
+            # Preview has not bound the runs it found to their new names.
+            run = self.records.run(preview[name][0]) if preview and name in preview else self.run_of(name)
             if run and run["facts"].get("gpus"):
                 where = run["facts"].get("partition")
-                if where not in partition:
-                    other.setdefault(where or "unknown", []).append(name)
+                origin = run["facts"].get("machine")
+                # A local run inside Slurm may have a partition but no submitted pool.
+                source = origin["name"] if origin else "slurm" if where else "local"
+                across = machine and source != machine["name"]
+                if across or (partition and where not in partition):
+                    label = f"partition {where or 'unknown'}" + (f" on {source}" if across else "")
+                    other.setdefault(label, []).append(name)
         if other:
+            requested = ", ".join(partition or ())
+            if machine:
+                requested = f"{requested} on {machine['name']}" if requested else machine["name"]
             report.setdefault("warnings", []).extend(
-                f"Using GPU results from partition {where} for {', '.join(outputs)}. "
-                f"Requesting {', '.join(partition)} only places new work. For timings, declare the GPU "
+                f"Using GPU results from {where} for {', '.join(outputs)}. "
+                f"Requesting {requested} only places new work. For timings, declare the GPU "
                 "model, slice and repeat as inputs or submit a named result with --fresh."
                 for where, outputs in other.items()
             )
@@ -1338,7 +1356,7 @@ class Study(Graph):
                 elif bound:
                     report["reused"] += bound
                 runs[name] = run, result["outputs"]
-        self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
+        self._warn_gpu_reuse(report, manifest.get("partition"), manifest.get("machine"), report["reused"])
         return report
 
     def _bind_all(self, name, run, made, asked=None):
@@ -1773,7 +1791,8 @@ class Study(Graph):
         running = sorted([*pools, *unreadable])
         steps = [f"praxic collect {name}" for name in self.batches.unreported()]
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
-        warnings = [warning for info in pools.values() for warning in info.get("worker_conflicts", ())]
+        warnings = [warning for info in pools.values() for key in ("worker_conflicts", "warnings")
+                    for warning in info.get(key, ())]
         if remote:
             warnings.append(f"Remote progress of {', '.join(remote)} may lag. Delayed files or a recent worker "
                             "exit can make queued and running counts inaccurate. Verify on the host running the pool.")

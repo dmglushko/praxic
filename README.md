@@ -37,6 +37,7 @@ venv/bin/praxic --root /tmp/rod affects solver.py
 ## Documentation
 
 - **[Guide](praxic/guide.md)**: how to use Praxic, from the first run to a proof
+- **[Machine adapter prototype](examples/machines/README.md)** for trying a new scheduler or workstation
 - **[Architecture](docs/architecture.md)**: how it works inside
 - **[Decisions](docs/decisions.md)**: why it is this way
 - **[What does not work yet](docs/limitations.md)**: limits and workarounds

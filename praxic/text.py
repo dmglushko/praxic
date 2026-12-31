@@ -1,6 +1,7 @@
 """Short text for people and agents. ``--json`` prints everything instead."""
 
 import csv
+import json
 import shlex
 from collections import Counter
 
@@ -433,7 +434,8 @@ def submit(r):
         memory = f"{size['memory']} MiB" if size["memory"] is not None else "site memory option"
         yield (f"{size['nodes']} {'node' if size['nodes'] == 1 else 'nodes'} for {size['minutes']} minutes. "
                f"Per node, {size['cores']} cores, {memory}, {size['gpus']} GPUs.")
-        yield shlex.join(job["sbatch"])
+        command = job.get("sbatch") or job["command"]
+        yield json.dumps(command, ensure_ascii=False, indent=2) if isinstance(command, dict) else shlex.join(command)
 
 
 def _cell(value, *, csv=False):
@@ -527,7 +529,8 @@ def _part(note):
     what = _few(note["results"]) if "results" in note else "the whole study"
     yield f"Taken from {note['from']} on {note['host']} at {note['taken']}: {what}"
     for name, work in note.get("unfinished", {}).items():
-        yield f"  {name} was {work['state']} there in batch {work['batch']}. Its result is not here"
+        where = f" on {work['machine']['name']}" if work.get("machine") else ""
+        yield f"  {name} was {work['state']} there in batch {work['batch']}{where}. Its result is not here"
         if work.get("waiting"):
             yield f"    {work['waiting']}"
     for pool in note.get("unknown_pools", ()):

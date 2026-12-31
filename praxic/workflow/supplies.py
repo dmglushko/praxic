@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from ..store import Error
-from . import engine, pools, slurm
+from . import engine, machines, pools, submission
 
 _UNREADABLE = (Error, OSError, ValueError, KeyError, TypeError, AttributeError)
 _NEVER = float("-inf")
@@ -260,7 +260,7 @@ class Source:
 
 
 class Crew:
-    """The workers of one pool, as far as its files and Slurm can tell."""
+    """The workers of one pool, as far as its files and machine can tell."""
 
     def __init__(self, pool, *, departed=None, slot=None):
         """A worker that looks at its own pool passes its ``slot`` and the departures that it knows."""
@@ -270,7 +270,8 @@ class Crew:
         self.over = self.cancelled = self.quiet = False
         self.sizes = None  # of those that can still take work. None for a local run, which refuses what does not fit
         self.manifest = self.queue = None
-        self.ids = []
+        self.requests = {}
+        self.disputes = {}
         self.beats = {}
         self.next_look = self.next_query = _NEVER
         self.delay = 0
@@ -293,25 +294,28 @@ class Crew:
         self.next_look = now + min(5, engine.LEASE / 4)
 
     def hear(self, root, queue, now):
-        """Take in an answer from Slurm. Ask again soon at first, then once per lease."""
+        """Take in an answer from the machine. Ask again soon at first, then once per lease."""
         self.delay = min(engine.LEASE, max(min(5, engine.LEASE / 4), 2 * self.delay))
         self.next_query = now + self.delay
-        if not queue.error:
-            self.queue = queue
+        # A partial answer can reveal a conflict but cannot settle one.
+        self.disputes = queue.disputes(self.requests, self.disputes)
+        self.queue = None if queue.error else queue
         self._resolve(root, now)
 
     def _resolve(self, root, now):
-        view = pools.Pool(root, self.manifest, self.departed, slurm.announced(root))
-        if view.ids != self.ids:
-            self.ids, self.next_query = view.ids, _NEVER
-        # A worker that signed off does nothing more, whatever Slurm says about its job, if it says anything.
-        ended = {i for queue in ([None, self.queue] if self.queue else [None])
-                 for i, slot in enumerate(view.resolve(queue).slots) if slot.lifetime == "ended" or i in view.left}
+        view = pools.Pool(root, self.manifest, self.departed, submission.announced(root))
+        self.machine = view.machine
+        if view.requests != self.requests:
+            self.requests, self.next_query, self.queue = view.requests, _NEVER, None
+        # A cached poll must never override a dispute saved by a client.
+        view.disputes = {**self.disputes, **view.disputes}
+        view.resolve(self.queue)
+        ended = {i for i, slot in enumerate(view.slots) if slot.lifetime == "ended" or i in view.left}
         self.over = len(ended) == len(view.slots)
         if not view.owner:
             self.sizes = [size for i, size in enumerate(view.sizes) if i not in ended and i not in self.departed]
         # Files cannot tell whether a job waits, runs or is gone unless its worker gives a sign of life.
-        self.quiet = bool(self.ids) and (self.cancelled or any(
+        self.quiet = bool(self.machine and any(self.requests.values())) and (self.cancelled or any(
             not self._heard(view.workers[i], now) for i in range(len(view.slots)) if i not in ended and i != self.slot))
 
     def _heard(self, workers, now):
@@ -335,7 +339,7 @@ class Suppliers:
     """Decides whether operations of other batches have come, can still come, or never will."""
 
     def __init__(self, home, *, ask=None, own=None):
-        """A worker passes ``ask``, which gets the state of these jobs from Slurm, and the crew of its ``own`` pool."""
+        """A worker passes ``ask``, which gets the state of these jobs from a machine, and the crew of its ``own`` pool."""
         self.home, self.ask, self.own = Path(home), ask, own
         self.sources = {}
         self.crews = {own.pool: own} if own else {}
@@ -346,7 +350,7 @@ class Suppliers:
         return self.sources[at["batch"]]
 
     def look(self, roots):
-        """Update the crews of these pools, with at most one question to Slurm. ``roots`` is {pool: its folder}."""
+        """Update the crews of these pools, with at most one poll per machine. ``roots`` is {pool: its folder}."""
         now = time.monotonic()
         crews = [self.crews.setdefault(pool, Crew(pool)) for pool in roots]
         for crew in crews:
@@ -355,9 +359,11 @@ class Suppliers:
             except _UNREADABLE:
                 continue  # a delayed or moving folder
         quiet = [crew for crew in crews if crew.quiet and not crew.over and now >= crew.next_query]
-        if self.ask and quiet:
-            queue = self.ask(sorted({job for crew in quiet for job in crew.ids}))
-            for crew in quiet:
+        if not self.ask:
+            return
+        for group, requests in machines.grouped(quiet):
+            queue = self.ask(group[0].machine, requests, timeout=5)
+            for crew in group:
                 try:
                     crew.hear(roots[crew.pool], queue, now)
                 except _UNREADABLE:

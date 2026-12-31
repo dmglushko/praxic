@@ -828,14 +828,19 @@ def _fill(part, study, records, files, names):
                                    if n in part.records.data or n in part.records.ops or not (
                                        n in study.records.data or n in study.records.ops)})
     work = {}
-    study._observe(work, [r["name"] for r in records.rows if r["kind"] != "template"])
+    progress = study.batches.progress()
+    study._observe(work, [r["name"] for r in records.rows if r["kind"] != "template"], progress=progress)
+    unfinished = {}
+    for name, entry in work.get("pending", {}).items():
+        pool = progress.pools[entry["batch"].partition(".")[0]]
+        unfinished[name] = {**entry, "had": _had(part, name), "machine": pool.get("machine")}
     stored = study._stored_copies()
     note = {
         "from": str(study.root), "host": platform.node(), "taken": time.strftime(_TIME, time.gmtime()),
         "results": names,
         # What the records of the part cannot show.
-        "unfinished": {name: {**entry, "had": _had(part, name)} for name, entry in work.get("pending", {}).items()},
-        "unknown_pools": sorted(study.batches.progress().unreadable),
+        "unfinished": unfinished,
+        "unknown_pools": sorted(progress.unreadable),
         "damaged": {key: stored.get(key, key) for key in sorted(damaged)},
         "earlier": read_note(study),
     }

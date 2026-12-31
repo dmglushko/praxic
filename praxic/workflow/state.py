@@ -13,7 +13,7 @@ import json
 from contextlib import contextmanager
 from typing import NamedTuple
 
-from ..graph.records import WITH_POOLS
+from ..graph.records import VERSION, WITH_POOLS
 from ..store import Error
 
 
@@ -25,13 +25,12 @@ class Batch(NamedTuple):
 
 
 class Record(NamedTuple):
-    owner: dict | None = None  # the process of a local run, None for Slurm
-    submitter: dict | None = None  # the process that calls sbatch, until it is done
+    owner: dict | None = None  # the process of a local run, None for submitted work
+    submitter: dict | None = None  # the process that submits, until it is done
     jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
-    request: dict | None = None  # the sbatch call that got no clean reply
-    # {slot: final Slurm state}, because Slurm forgets old jobs. Also "disputes", {job: its other
-    # name} for numbers that may belong to another job by now, see slurm.Scheduler.
-    outcomes: dict = {}
+    request: dict | None = None  # the request that got no clean reply
+    outcomes: dict = {}  # slot -> final job state, plus "disputes" mapping each disputed ID to the other name
+    machine: dict | None = None
     batches: dict = {}
 
     @property
@@ -46,8 +45,8 @@ class State:
 
     @property
     def ready(self):
-        """Studies of an earlier format have no tables for pools yet."""
-        return self.records.version >= WITH_POOLS
+        """Only the current version can manage active pools."""
+        return self.records.version == VERSION
 
     @contextmanager
     def _look(self):
@@ -85,18 +84,18 @@ class State:
                         held.get(row["name"], set()))
             return pools
 
+    def unread(self):
+        """Archived pools with a failure that no caller has seen."""
+        if not self.ready:
+            return []
+        return [row["name"] for row in self.records.db.execute("SELECT name FROM pool WHERE archived ORDER BY name")]
+
     def given(self, pool):
         """The batches that the workers of an active pool got, as far as we know. None for any other pool."""
         rows = [row for row in self.records.db.execute(
             "SELECT batch.name, admitted FROM pool LEFT JOIN batch ON batch.pool = pool.name "
             "WHERE pool.name = ? AND NOT archived", (pool,))] if self.ready else []
         return {row["name"] for row in rows if row["admitted"]} if rows else None
-
-    def unread(self):
-        """Archived pools with a failure that no caller has seen."""
-        if not self.ready:
-            return []
-        return [row["name"] for row in self.records.db.execute("SELECT name FROM pool WHERE archived ORDER BY name")]
 
     def holders(self, operations):
         """{operation: (pool, batch)} for those that a batch still holds."""
@@ -111,9 +110,9 @@ class State:
 
     # Change -----------------------------------------------------------------
 
-    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None):
-        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes) VALUES (?, ?, ?, ?, ?)",
-                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}))
+    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None, machine=None):
+        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes, machine) VALUES (?, ?, ?, ?, ?, ?)",
+                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}), _dump(machine))
 
     def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
         """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""
@@ -139,6 +138,20 @@ class State:
     def update(self, pool, **fields):
         self._run(f"UPDATE pool SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?",
                   *map(_dump, fields.values()), pool)
+
+    def remember_disputes(self, batch, record, selected, queue):
+        """Save every dispute before confirmation, recovery or a later failed poll can interrupt collection."""
+        saved = record.outcomes
+        previous = saved.get("disputes", {})
+        current = queue.disputes(selected, previous)
+        if current != previous:
+            saved = dict(saved)
+            if current:
+                saved["disputes"] = current
+            else:
+                del saved["disputes"]
+            self.update(batch.name, outcomes=saved)
+        return saved
 
     def report(self, batch):
         """What earlier polls of a batch imported."""
@@ -188,7 +201,7 @@ class State:
 
     def failures(self):
         """{operation: its last collected failure}"""
-        if not self.ready:
+        if self.records.version < WITH_POOLS:
             return {}
         return {row["operation"]: json.loads(row["entry"]) for row in self.records.db.execute("SELECT * FROM failure")}
 

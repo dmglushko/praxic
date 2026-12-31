@@ -9,6 +9,7 @@ from unittest import mock
 
 from praxic import Error, text
 from praxic.workflow import engine
+from praxic.workflow.slurm import ENDED
 from tests.helpers import stranded
 from tests.workflow.helpers import SOURCE, SlurmCase
 
@@ -152,12 +153,14 @@ class Polling(SlurmCase):
     def test_a_job_with_another_name_is_not_cancelled_while_the_queue_is_silent(self):
         pool = self.numbered("exit 1")
         self.script("sacct", "echo '48|office|RUNNING'")
-        self.assertIn("calls job 48 'office'", str(self.study.cancel(pool)["warnings"]))
+        with self.assertRaisesRegex(Error, "job 48 'office'"):
+            self.study.cancel(pool)
         self.assertFalse((self.home / "stopped").exists())
         with self.assertRaisesRegex(Error, "still has active jobs: 48 .*'office'"):
             self.study.collect(pool, confirm_ended=True)
         self.script("sacct", f"echo '48|praxic-{pool}|RUNNING'")
-        self.study.cancel(pool)
+        with self.assertRaisesRegex(Error, "job 48 'office'"):
+            self.study.cancel(pool)
         self.assertFalse((self.home / "stopped").exists())
         self.script("squeue", "")
         self.study.cancel(pool)
@@ -205,23 +208,27 @@ class Polling(SlurmCase):
                 except Error as exc:
                     self.assertIn("office", str(exc))
                 self.silent()
-                self.assertIn("job 48 'office'", str(s.cancel(pool)["warnings"]))
+                with self.assertRaisesRegex(Error, "job 48 'office'"):
+                    self.study.cancel(pool)
                 self.assertFalse(stopped.exists())
         self.script("squeue", "")  # an answer without the number, or without a name, clears nothing
         s.collect(pool)
         self.script("squeue", "echo 48 RUNNING")
         s.cancel(pool)
         self.silent()
-        s.cancel(pool)
+        with self.assertRaisesRegex(Error, "job 48 'office'"):
+            self.study.cancel(pool)
         self.assertFalse(stopped.exists())
         for state in ("COMPLETED", "TIMEOUT", "RUNNING"):
             with self.subTest(state=state):
                 self.script("sacct", f"echo '48|praxic-{pool}|{state}'")
                 with self.assertRaisesRegex(Error, "office"):
                     s.collect(pool)
-                s.cancel(pool)
+                with self.assertRaisesRegex(Error, "job 48 'office'"):
+                    self.study.cancel(pool)
                 self.silent()
-                s.cancel(pool)
+                with self.assertRaisesRegex(Error, "job 48 'office'"):
+                    self.study.cancel(pool)
                 self.assertFalse(stopped.exists())
         self.script("squeue", f"echo 48 RUNNING praxic-{pool}")
         s.cancel(pool)
@@ -247,7 +254,8 @@ class Polling(SlurmCase):
                     self.study.collect()
                 self.silent()
                 for pool in pools:
-                    self.study.cancel(pool)
+                    with self.assertRaisesRegex(Error, "conflicting ownership"):
+                        self.study.cancel(pool)
                 self.assertFalse((self.home / "stopped").exists())
 
     def test_a_dispute_survives_setting_the_pool_aside_and_restoring_it(self):
@@ -259,7 +267,8 @@ class Polling(SlurmCase):
         self.silent()
         with self.assertRaisesRegex(Error, "squeue"):
             s.collect(pool)
-        s.cancel(pool)
+        with self.assertRaisesRegex(Error, "job 48 'office'"):
+            self.study.cancel(pool)
         self.assertFalse((self.home / "stopped").exists())
 
     def test_a_lost_reply_cannot_authorize_cancelling_a_disputed_number(self):
@@ -354,10 +363,15 @@ class Polling(SlurmCase):
         self.script("sbatch", "echo 48")
         self.script("squeue", "")
         old = self.study.submit("o0")["pool"]
-        new = self.study.submit("o1")["pool"]
+        with self.assertRaisesRegex(Error, "Duplicate job ID 48"):
+            self.study.submit("o1")
+        new, = set(self.study.status()["running"]) - {old}
         self.script("sacct", f"echo '48|praxic-{new}|COMPLETED'")
         reports = self.study.collect()
-        self.assertEqual((reports[old]["running"], reports[new]["running"]), (True, False))
+        self.assertTrue(reports[old]["running"])
+        self.assertIn("another job", str(reports[old]["warnings"]))
+        self.assertEqual(reports[new]["job_ids"], [])
+        self.assertTrue(reports[new]["running"])
 
     def test_a_reused_number_is_not_recovered(self):
         self.commands("true > {o}", 1)
@@ -369,6 +383,222 @@ class Polling(SlurmCase):
         self.script("sacct", f"echo '48|praxic-{pool}|COMPLETED\n48|office|RUNNING'")
         report = self.study.collect(pool)[pool]
         self.assertEqual((report["job_ids"], report["unconfirmed"]), ([], f"praxic-{pool}"))
+
+    def test_confirmation_checks_for_a_renamed_live_job_on_the_last_poll(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", f"mkdir {self.home}/once 2>/dev/null || echo '52 RUNNING other'")
+        pool = self.study.submit()["pool"]
+        with self.assertRaisesRegex(Error, "still has active jobs.*52"):
+            self.study.collect(pool, confirm_ended=True)
+        self.assertIn(pool, self.study.status()["running"])
+
+    def test_confirmation_checks_known_numbers_in_the_fallback_accounting_search(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", f"mkdir {self.home}/once 2>/dev/null || exit 1")
+        self.script("sacct", 'if [ "$3" = -S ]; then echo "52|office|RUNNING"; fi')
+        pool = self.study.submit()["pool"]
+        with self.assertRaisesRegex(Error, "still has active jobs: 52 .*office"):
+            self.study.collect(pool, confirm_ended=True)
+        self.assertIn(pool, self.study.status()["running"])
+
+    def test_a_recovery_lookup_can_disprove_an_earlier_receipt(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", f"mkdir {self.home}/once 2>/dev/null || exit 1; echo 52")
+        self.script("squeue", "")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit(jobs=2)
+        pool, = self.study.status()["running"]
+        self.script("sacct", f"""case "$3" in
+    -j) echo '52|praxic-{pool}|RUNNING' ;;
+    -S) echo '52|other|RUNNING' ;;
+esac""")
+        report = self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        self.assertIn("other", str(report["warnings"]))
+
+    def test_a_known_name_conflict_survives_queue_and_accounting_outages(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo '52 RUNNING other'")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        self.script("squeue", "exit 1")
+        for reply in ("exit 1", f"echo '52_1|praxic-{pool}|COMPLETED'",
+                      f"echo '52|praxic-{pool}|COMPLETED'", f"echo '52|praxic-{pool}|RUNNING'"):
+            self.script("sacct", reply)
+            with self.assertRaisesRegex(Error, "other"):
+                self.study.cancel(pool)
+            self.assertFalse((self.home / "stopped").exists())
+        self.script("squeue", f"echo '52 RUNNING praxic-{pool}   '")
+        self.study.cancel(pool)
+        self.assertEqual((self.home / "stopped").read_text(), "52\n")
+
+    def test_a_worker_can_sign_off_after_its_job_was_renamed(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo '52 RUNNING other'")
+        self.script("scancel", f'touch {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        engine.work(self.study.batches.path(pool), slot=0, cores=1)
+        cancelled = self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        report = self.study.collect(pool)[pool]
+        self.assertFalse(report["running"])
+        self.assertTrue(report["succeeded"])
+        self.assertNotIn("job_outcomes", report)
+        self.assertNotIn("No stop request", str(cancelled))
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+
+    def test_cancellation_reaches_slurm_even_if_writing_the_stop_note_fails(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo 52 RUNNING")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        with mock.patch.object(engine, "cancel", side_effect=OSError("read-only")):
+            report = self.study.cancel(pool)
+        self.assertEqual((self.home / "stopped").read_text(), "52\n")
+        self.assertIn("read-only", str(report["warnings"]))
+
+    def test_interrupted_worker_check_during_cancel_does_not_report_an_end(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo 52 RUNNING")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        with mock.patch("praxic.workflow.pools.Pool._processes", side_effect=OSError("read failed")):
+            warnings = str(self.study.cancel(pool)["warnings"])
+        self.assertIn("read failed", warnings)
+        self.assertIn("Worker status unknown", warnings)
+        self.assertNotIn("has ended", warnings)
+        self.assertEqual((self.home / "stopped").read_text(), "52\n")
+
+    def test_failure_to_close_one_slot_cannot_prevent_stopping_another(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", f"echo call >> {self.home}/calls; wc -l < {self.home}/calls")
+        self.script("squeue", "echo 1 FAILED; echo 2 RUNNING")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit(jobs=2)["pool"]
+        with mock.patch.object(engine, "prevent_start", side_effect=OSError("disk full")):
+            report = self.study.cancel(pool)
+        self.assertIn("disk full", str(report["warnings"]))
+        self.assertEqual((self.home / "stopped").read_text(), "2\n")
+
+    def test_foreign_accounting_cannot_cancel_or_release_a_job(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        s = self.study
+        pool = s.submit("o0")["pool"]
+        batch = s.batches.path(pool)
+        expected = f"praxic-{pool}"
+        for state in sorted(ENDED | {"PENDING", "RUNNING", "SUSPENDED"}):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|office|{state}'")
+                report = s.collect(pool)[pool]
+                cancelled = s.cancel(pool)
+                self.assertFalse((self.home / "stopped").exists())
+                for response in (cancelled, report):
+                    warning = str(response["warnings"])
+                    for word in ("Slurm", "another job", "48", "office", expected):
+                        self.assertIn(word, warning)
+                self.assertTrue(report["running"])
+                self.assertEqual(report["jobs"], {})
+                self.assertNotIn("job_outcomes", report)
+                self.assertFalse((batch / "started-0").exists())
+                self.assertEqual(s.batches.state.active()[pool].reserved, {"w0"})
+                with self.assertRaisesRegex(Error, "another job"):
+                    s.run("o0")
+        # A name restored by the user makes the original ticket usable again.
+        self.script("sacct", f"echo '48|{expected}|CANCELLED'")
+        self.assertFalse(s.collect(pool)[pool]["running"])
+
+    def test_foreign_accounting_cannot_release_a_published_result(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        s = self.study
+        pool = s.submit()["pool"]
+        engine.work(s.batches.path(pool), slot=0, cores=1)
+        # A published result alone cannot settle the slot. Hide the worker sign-off.
+        worker, = (s.batches.path(pool) / "workers").iterdir()
+        worker.unlink()
+        for state in ("RUNNING", "COMPLETED"):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|office|{state}'")
+                report = s.collect(pool)[pool]
+                self.assertEqual(report["ran"], ["w0"])
+                self.assertTrue(report["running"])
+                self.assertEqual(s.batches.state.active()[pool].reserved, {"w0"})
+        # A separate human confirmation can settle the slot, never the foreign outcome.
+        final = s.collect(pool, confirm_ended=True)[pool]
+        self.assertTrue(final["confirmed_ended"])
+        self.assertNotIn("job_outcomes", final)
+        self.assertIn("another job", str(final["warnings"]))
+        self.assertEqual(s.read("o0"), b"ok\n")
+
+    def test_foreign_accounting_vetoes_cancellation_even_when_squeue_fails(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "exit 1")
+        self.script("scancel", f'touch {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        for row in ("48|office|RUNNING", "48|office|COMPLETED", "48_1|office|RUNNING", "48+0|office|FAILED"):
+            with self.subTest(row=row):
+                self.script("sacct", f"echo '{row}'")
+                with self.assertRaisesRegex(Error, "another job"):
+                    self.study.cancel(pool)
+                self.assertFalse((self.home / "stopped").exists())
+
+    def test_shortened_names_and_mixed_rows_are_not_an_exact_receipt(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 48")
+        self.script("squeue", "")
+        pool = self.study.submit()["pool"]
+        expected = f"praxic-{pool}"
+        for rows in (f"48|{expected[:12]}+|COMPLETED", f"48|{expected}-2|COMPLETED",
+                     f"48|office|RUNNING\n48|{expected}|COMPLETED",
+                     f"48|{expected}|COMPLETED\n48|office|FAILED", "48||COMPLETED",
+                     f"48|{expected}|COMPLETED\n48_1|other|RUNNING", "48|off|ice|FAILED"):
+            with self.subTest(rows=rows):
+                self.script("sacct", f"echo '{rows}'")
+                report = self.study.collect(pool)[pool]
+                self.assertTrue(report["running"])
+                self.assertIn("another job", str(report["warnings"]))
+                self.assertNotIn("job_outcomes", report)
+        # Steps, array entries and heterogeneous components have their own IDs.
+        parts = f"48.batch|batch|COMPLETED\n48_1|{expected}|COMPLETED\n48+1|{expected}|FAILED"
+        self.script("sacct", f"echo '{parts}'")
+        self.assertTrue(self.study.collect(pool)[pool]["running"])
+        self.script("sacct", f"echo '{parts}\n48|{expected}|TIMEOUT'")
+        self.assertEqual(self.study.collect(pool)[pool]["job_outcomes"], {"48": "TIMEOUT"})
+
+    def test_recovery_rejects_reused_numbers_even_with_one_matching_name(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "exit 1")
+        self.script("squeue", "")
+        self.script("scancel", f'touch {self.home}/stopped')
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit()
+        batch, = self.study.batches.active()
+        expected = f"praxic-{batch.name}"
+        for state in ("RUNNING", "COMPLETED"):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|{expected}|COMPLETED\n48|office|{state}'")
+                report = self.study.collect(batch.name)[batch.name]
+                self.assertEqual(report["job_ids"], [])
+                self.assertEqual(report["unconfirmed"], expected)
+                self.assertIn("another job", str(report["warnings"]))
+                self.study.cancel(batch.name)
+                self.assertFalse((self.home / "stopped").exists())
+        self.script("sacct", f"echo '48|{expected}|COMPLETED'")
+        self.assertEqual(self.study.collect(batch.name)[batch.name]["job_ids"], ["48"])
 
     def test_confirm_ended_overrides_accounting_only_for_absent_jobs(self):
         self.commands("true > {o}", 1)

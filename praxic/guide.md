@@ -403,6 +403,69 @@ field. Missing or stale contents give an error without switching sources.
 If both can be exported, `prove` stops before rewriting the file and prints
 both commands. Export once with your choice, then run `prove` again.
 
+## Try another machine (prototype)
+
+Choose one machine per pool with `praxic submit result --machine lab` or
+`study.submit("result", machine="lab")`. The built-in default is `slurm`.
+For `lab`, install a trusted `lab.py` in `~/.config/praxic/machines` or
+the absolute directory in `PRAXIC_MACHINES`. Every study can use that file.
+This example requests memory per node and exclusive access on a Slurm site.
+
+```python
+from praxic.workflow.slurm import Slurm
+
+class Adapter(Slurm):
+    def resources(self, size, extra):
+        return [*super().resources(size, extra), "--exclusive"]
+```
+
+Check `praxic submit result --machine lab --dry-run` first. For another
+scheduler, implement `command`, `poll` and `cancel` on
+`praxic.workflow.machines.Machine`. The default submission reads one job ID
+from stdout. You can also prepare a JSON object and implement `submit` for
+a service API. See the [workstation example and trial](../examples/machines/README.md)
+for available options, environment and checks. Each external call starts a
+new process with a timeout. Multiple nodes still need Slurm steps. All
+workers must see the same paths.
+
+Keep the adapter and its environment installed until the pool ends. Adapter
+code runs with your permissions, including during preview. `collect`, `add`
+and `cancel` use the recorded machine and check the external file's digest.
+`show RESULT` gives the original machine, pool and zero-based slot. Use that
+index in `collect POOL`'s `job_ids` to find the ticket. An adapter change
+alone leaves results current. Declare machine-sensitive inputs explicitly.
+
+After a lost reply Praxic searches by exact request name. An empty listing,
+an ambiguous match or a conflicting ticket keeps the work reserved. A
+definite refusal or end can close a slot before any worker starts. Once
+Praxic has blocked startup, the slot stays closed even if the machine
+later lists the job as active. Otherwise a live queue entry, local process
+or recent worker heartbeat takes precedence. After killing a worker,
+allow a minute for recent signs of life to expire.
+
+If a worker vanishes and only the machine reports an end, collection warns
+which job it relied on. If you have not seen that warning, `run`, `submit`
+and `add` stop before retrying unfinished work and name the operations
+at risk. Check that the job really stopped before retrying.
+A wrong report could let old work overlap a retry. Check every job and
+worker before using `collect POOL --confirm-ended`. Never rerun a launch
+script to recover a job.
+
+`cancel POOL` first asks workers to stop through the study folder. If
+writing the note fails, Praxic still tries to stop identified jobs through
+the machine. If workers have already stopped, you get a warning to collect.
+If the machine cannot be reached, check and stop its jobs directly. If
+any adapter reports a different name for a ticket, Praxic leaves that job
+alone until a successful check confirms the original name. A verified
+worker exit can still finish the slot. On Slurm, check both names and
+the owner before using `scancel`. A live job under that number blocks
+`--confirm-ended` even if you changed its name.
+When a machine fails, `collect` without a name collects the other readable
+pools before reporting the error. For GPU comparisons, both preview and
+submission warn on reuse across machine names.
+Outside Slurm the adapter can report the actual partition by setting
+`PRAXIC_JOB_PARTITION` for the worker.
+
 ## Slurm
 
 ```bash
@@ -460,7 +523,9 @@ and resubmit unfinished targets.
   checked. It can archive a live pool. A job or worker that Praxic can see
   still refuses it, so stop that first. If a pool still cannot be collected,
   `collect POOL --set-aside` moves it to `.praxic/set-aside` without
-  importing results, and its work can run again (exit `1`).
+  importing results, and its work can run again (exit `1`). It keeps even damaged
+  `jobs.json` and `imported.json` under names ending in `.previous-...` and
+  rebuilds those records from the study so you can restore the pool later.
 - By default each job requests one task per node with enough cores, GPUs, and host memory
   for the largest operation (default 2048 MiB/CPU). Pass `--cores`, `--memory`
   (MiB per node), or `--extra=--exclusive` to `submit`. Multi-rank/node
@@ -549,12 +614,15 @@ The second report lists the operation and its batch under `awaits`.
   `praxic submit mesh solution --fresh` runs the mesh again and then the solution. This also
   works while the mesh is already being repeated, and for steps between the two that you do not
   name. If the repeat fails, the solution is `blocked`.
-- **Slurm jobs** that could do nothing yet stay in the queue with
+- **Slurm jobs** that could do nothing yet can stay in the queue with
   `--dependency=afterany` on the jobs they need, so that waiting costs no
   allocation. If that pool has an idle time, they only wait for its jobs to start. See the
   condition with `submit --dry-run`, or pass your own, such as
-  `--extra=--dependency=singleton`. A job that also has other work, or
-  that needs a local run, starts at once and waits inside its walltime.
+  `--extra=--dependency=singleton`. Praxic adds conditions only for jobs on
+  the same machine with the same adapter version and undisputed IDs.
+  If a job has other work, needs a local run or waits across machines, it
+  can start and wait inside its walltime. The same applies to adapters
+  that cannot hold jobs in the queue. Allow time for the inputs to arrive.
 - A local `run` waits in the foreground and says for what. Interrupt it as usual.
 
 ### Give a running pool more work
@@ -707,9 +775,10 @@ A [condition](#choose-data-by-tag-and-state) works too: `praxic extract /tmp/pap
 - `praxic extract DIR` starts relative folders at the study, like `save`. The folder must be new.
 - Results can be out of date, failed or never run. The report lists
   those under `not_current`, and the part gives the same states and reasons.
-  The reports from `extract`, `verify` and `import` name unfinished work and what it
-  was waiting for. The part has only collected results. Jobs and waits stay in
-  the original study. Run the missing steps in the part or import a later copy.
+  The reports from `extract`, `verify` and `import` name unfinished work,
+  its machine when submitted and what it was waiting for. Completed runs
+  keep their recorded machine, pool and slot. The part has only collected
+  results. Jobs and waits stay in the original study. Run the missing steps in the part or import a later copy.
 - Your files are copied as they are now. If one changed after the run, the part also
   has the bytes that the run used. Files from outside the study go under `outside/`.
 - An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it
@@ -731,11 +800,13 @@ In Python: `study.extract("/tmp/review", ["safe"])`.
 
 **Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
-ones. Keep both versions installed separately.
+ones. Keep both versions installed separately. Reading a study in formats 9 to 13 leaves
+it unchanged. The first write upgrades it to format 14. Older workers cannot run
+the new batches (format 11).
 
 1. On the original host, use the submitting version. Save `--json status`
-   and job receipts. Close open pools and wait. Verify each ID with `squeue`
-   and `sacct`, or check local launcher and runner exits. Older jobs can
+   and job receipts. Close open pools and wait. Verify each ID on its machine
+   (on Slurm use `squeue` and `sacct`), or check local launcher and runner exits. Older jobs can
    restart. Avoid `--confirm-ended` just to upgrade.
 2. Save `--json collect POOL` for each pool. Review failed, blocked and
    unfinished work in the base and **each addition**. Run `--json collect`

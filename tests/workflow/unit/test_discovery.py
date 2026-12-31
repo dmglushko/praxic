@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from praxic import Error, open_study
 from praxic.graph.records import VERSION
-from praxic.workflow import engine, slurm
+from praxic.workflow import engine, submission
 from tests.helpers import downgrade, stranded
 from tests.workflow.helpers import SlurmCase
 
@@ -156,6 +156,41 @@ class Discovery(SlurmCase):
         hidden.rename(batch / "results")
         self.assertTrue(s.collect(batch.name, confirm_ended=True)[batch.name]["succeeded"])
         self.assertEqual(s.run("o0")["ran"], [])
+
+    def test_set_aside_preserves_broken_files_and_rebuilds_receipts_from_the_study(self):
+        s = self.study
+        read = Path.read_bytes
+        for damage in ("directory", "unreadable", "null", "[]", '{"jobs":false}', '{"jobs":["11"],"outcomes":[]}',
+                       '{"jobs":["11"],"outcomes":{"0":[]}}', '{"jobs":["11"],"request":{"name":1}}'):
+            with self.subTest(damage=damage):
+                batch = self.pending()
+                jobs = batch / "jobs.json"
+                if damage == "directory":
+                    jobs.unlink()
+                    jobs.mkdir()
+                elif damage != "unreadable":
+                    jobs.write_text(damage)
+                (batch / "imported.json").mkdir()
+
+                def read_file(path, denied=jobs if damage == "unreadable" else None):
+                    if path == denied:
+                        raise PermissionError
+                    return read(path)
+
+                with patch.object(Path, "read_bytes", read_file):
+                    self.assertIsNone(submission.announced(batch).jobs)
+                    with self.assertRaisesRegex(Error, "active jobs"):
+                        s.collect(batch.name, set_aside=True)
+                    self.script("squeue", "")
+                    self.script("sacct", "echo '11|another|COMPLETED'")
+                    s.collect(batch.name, set_aside=True)
+                kept = s.home / "set-aside" / batch.name
+                self.assertEqual(s.batches.active(), [])
+                self.assertTrue(next(kept.glob("imported.json.previous-*")).is_dir())
+                self.assertEqual(next(kept.glob("jobs.json.previous-*")).is_dir(), damage == "directory")
+                restored = submission.announced(kept)
+                self.assertEqual(restored.jobs, ["11"])
+                self.assertEqual(restored.outcomes["disputes"], {"11": "another"})
 
     def test_a_pool_that_was_moved_back_can_be_set_aside_again(self):
         s = self.study
@@ -378,7 +413,7 @@ class Discovery(SlurmCase):
         self.script("sbatch", f"echo x >> {self.root}/n; [ $(wc -l < {self.root}/n) = 1 ] && echo 11")
         with self.assertRaisesRegex(Error, "uncertain"):
             self.study.submit(jobs=3)
-        told = slurm.announced(self.study.batches.active()[0])
+        told = submission.announced(self.study.batches.active()[0])
         self.assertEqual((told.jobs, told.request["slot"]), (["11"], 1))
 
     def test_confirmation_waits_for_a_local_run_on_another_host(self):

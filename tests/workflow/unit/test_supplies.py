@@ -4,7 +4,7 @@ import shutil
 from unittest import mock
 
 from praxic import Error, open_study, text
-from praxic.workflow import engine, slurm, supplies
+from praxic.workflow import engine, machines, supplies
 from tests.helpers import own
 from tests.workflow.helpers import MixedCase, SlurmCase
 
@@ -302,7 +302,7 @@ class Supplies(QueueCase):
         s = self.study
         a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
         self.script("squeue", "exit 1")
-        self.assertEqual(self.answer(b, slurm.Scheduler), {})
+        self.assertEqual(self.answer(b, machines.poll), {})
         self.assertIn(a, s.status()["pools"][b]["waiting"]["make-solve"])
 
     def test_an_interrupted_client_leaves_the_wait_for_the_next_one(self):

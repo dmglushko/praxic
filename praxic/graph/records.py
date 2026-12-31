@@ -30,10 +30,11 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 13
-OLDER = 9, 10, 11, 12  # these can be read, and the first change makes them current
+VERSION = 14
+OLDER = 9, 10, 11, 12, 13  # these can be read, and the first change makes them current
 WITH_POOLS = 11  # the first format that keeps the state of the pools
 WITH_TAGS = 12
+WITH_IMPORTS = 13
 SCHEMA = """
 CREATE TABLE data (
     name TEXT PRIMARY KEY,
@@ -82,13 +83,14 @@ POOLS = """
 CREATE TABLE pool (
     name TEXT PRIMARY KEY,
     archived INTEGER NOT NULL DEFAULT 0,
-    owner TEXT,                         -- the process of a local run. NULL for Slurm
-    submitter TEXT,                     -- the process that calls sbatch, until it is done
-    jobs TEXT,                          -- Slurm IDs, NULL if nobody knows them
-    request TEXT,                       -- the sbatch call that got no clean reply
-    outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final Slurm state}
+    owner TEXT,                         -- the process of a local run. NULL for submitted work
+    submitter TEXT,                     -- the process that submits, until it is done
+    jobs TEXT,                          -- job IDs, NULL if nobody knows them
+    request TEXT,                       -- the submission that got no clean reply
+    outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final job state}
     problems TEXT NOT NULL DEFAULT '[]',  -- those in the final report, saved before the folder moves
-    delivered TEXT NOT NULL DEFAULT '[]'  -- those that reached a caller
+    delivered TEXT NOT NULL DEFAULT '[]', -- those that reached a caller
+    machine TEXT                        -- adapter identity, even if the pool folder disappears
 ) STRICT;
 CREATE TABLE batch (
     name TEXT PRIMARY KEY,
@@ -175,6 +177,11 @@ class Records:
         if (version := self.version) not in (*OLDER, VERSION):
             raise Error(f"This study uses format {version}, but Praxic reads {OLDER[0]} to {VERSION}. "
                         f"Activate a Praxic environment that supports format {version}")
+        # The unmerged adapter prototype also used 12, for a different schema without tags.
+        if version == WITH_TAGS and any(row["name"] == "machine" for row in self.db.execute("PRAGMA table_info(pool)")):
+            self.db.close()
+            raise Error("This study uses the machine adapter prototype's format 12. "
+                        "Open it with the version that created it")
         self.refresh()
 
     @property
@@ -192,9 +199,12 @@ class Records:
                 if (version := self.version) in OLDER:
                     if version < WITH_POOLS:
                         self._create(POOLS)
+                    else:
+                        self.db.execute("ALTER TABLE pool ADD COLUMN machine TEXT")
                     if version < WITH_TAGS:
                         self._create(TAGS)
-                    self._create(IMPORTED)
+                    if version < WITH_IMPORTS:
+                        self._create(IMPORTED)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def _load(self):
@@ -437,7 +447,7 @@ class Records:
 
     def imported(self):
         """{name: what the last import brought}. Before format 13 this was not recorded."""
-        if self.version != VERSION:
+        if self.version < WITH_IMPORTS:
             return {}
         return {row["name"]: {"prefix": row["prefix"], "was": json.loads(row["was"]),
                                "withdrew": bool(row["withdrew"]), "taken": row["taken"]}
@@ -452,7 +462,7 @@ class Records:
 
     def decided_here(self, name):
         """Whether this data counts was decided here, so no import may change that."""
-        if self.version == VERSION:
+        if self.version >= WITH_IMPORTS:
             self._change("UPDATE imported SET withdrew = 0 WHERE name = ?", name)
 
     def drop_unused_runs(self):

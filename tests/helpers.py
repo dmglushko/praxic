@@ -104,6 +104,10 @@ def downgrade(study, version):
     """As an earlier Praxic left it."""
     pools = ("failure", "reservation", "batch", "pool") if version < 11 else ()
     tags = ("tagged", "tag") if version < 12 else ()
-    for table in ("imported", *tags, *pools):
+    imports = ("imported",) if version < 13 else ()
+    if 11 <= version < 14:
+        study.records.db.execute("ALTER TABLE pool DROP COLUMN machine")
+    for table in (*imports, *tags, *pools):
         study.records.db.execute(f"DROP TABLE {table}")
     study.records.db.execute(f"PRAGMA user_version = {version}")
+    study.records._seen = None  # Discard the cached tags from before the downgrade.

@@ -66,8 +66,8 @@ its name is exactly the one Praxic gave. A shortened name, a name for another
 slot, an empty one, or two records that disagree are no match. We ask `sacct` for full names,
 and array elements keep the name while steps are not asked for, so no rule for suffixes is needed.
 
-The rule is in `slurm.Scheduler`. A number counts as ours only while every name that Slurm
-gives for it is ours. After another name it stays disputed, also in later commands: it cannot end the
+The rule is in `machines.Queue` for all adapters. A number counts as ours only while
+every name that the machine gives for it is ours. After another name it stays disputed, also in later commands: it cannot end the
 job or have it cancelled, but a worker's own report that it ended still counts. The number is
 trusted again once the queue answers successfully and Slurm lists it with only
 our name. Accounting alone can show a completed job while another job runs under
@@ -81,8 +81,9 @@ queries come before the first decision. Save disputes with the outcomes of every
 pool polled before reporting an error in any one of them. Otherwise the next
 `cancel` could stop a job whose other name we already saw. Keep those outcomes
 in `jobs.json` when setting a pool aside so a restored pool remembers them too.
-This needs no new study format. A number that never had another name can still
-be cancelled while nothing answers.
+Keep the other name by job ID, including on machines with nonnumeric tickets.
+Reject duplicate receipts among active pools on the same machine. A Slurm number
+that never had another name can still be cancelled while nothing answers.
 
 "Is it ours?" and "is something active?" are separate questions. Whatever is active under one
 of our numbers or names forbids `--confirm-ended`, whoever it belongs to. Every look at Slurm during
@@ -375,6 +376,8 @@ use occasional read-only queue checks after three leases without progress.
 A fixed start timeout would abandon jobs pending for hours. Asking the
 login client alone left allocations waiting until walltime after a crash.
 New jobs no longer restart, see "Start each Slurm worker once" below.
+With [R68](../../docs/decisions.md#r68-work-waits-for-a-data-item-not-for-one-attempt-2026-12-30)
+workers now poll as soon as a supplier falls silent, then less often.
 
 ### Require evidence for each planned worker (2026-12-30)
 

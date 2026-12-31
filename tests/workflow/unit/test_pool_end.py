@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from praxic import Error
 from praxic.cli import main
-from praxic.workflow import engine, slurm
+from praxic.workflow import engine, machines, slurm
 from tests.helpers import own, stranded
 from tests.workflow.helpers import SlurmCase
 from tests.workflow.unit.test_ownership import hidden_workers
@@ -249,7 +249,7 @@ class PoolEnd(SlurmCase):
                     else:
                         engine.save(batch / "workers/test", identity)
                 self.script("squeue", "exit 1" if queue == "offline" else f"echo '{job} {queue}'" if queue else "")
-                label = slurm.job_name(batch, slot)
+                label = machines.job_name(batch, slot)
                 self.script("sacct", f"echo '{job}|{label}|{accounting.format(label=label)}'" if accounting else "")
                 if not local:
                     self.assertEqual(len(s.status()["pools"][batch.name]["workers"]), slot + 1)

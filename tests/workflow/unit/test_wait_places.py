@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from praxic import Error, cli, text
-from praxic.workflow import engine, slurm, supplies
+from praxic.workflow import engine, machines, supplies
 from tests.workflow.helpers import CPU, GPU, MixedCase, SlurmCase
 from tests.workflow.unit.test_supplies import QueueCase
 from tests.workflow.unit.test_waits import Base, StaleListing
@@ -176,7 +176,7 @@ class Places(Base):
         s.value("n0", 100)
         old = s.submit("m0")["pool"]
         a, b = s.submit(*names[1:])["pool"], s.submit("all")["pool"]
-        folder, worker = s.home / "batches" / a, supplies.Suppliers(s.home, ask=slurm.Scheduler)
+        folder, worker = s.home / "batches" / a, supplies.Suppliers(s.home, ask=machines.poll)
         publish, late = engine._publish, []
 
         def slow(path, value, **options):
@@ -296,7 +296,7 @@ class Places(Base):
         a, b = s.submit("mesh")["pool"], s.submit("solve")["pool"]
         for name in ("squeue", "sacct"):
             self.script(name, "exit 127")
-        suppliers, log = supplies.Suppliers(s.home, ask=slurm.Scheduler), self.log(b)
+        suppliers, log = supplies.Suppliers(s.home, ask=machines.poll), self.log(b)
         with mock.patch.object(time, "monotonic", return_value=1000) as clock:
             self.assertEqual(suppliers.judge(log), {})
             sign_off(s.home / "batches" / a)

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from praxic import Error, open_study, text
-from praxic.workflow import engine, slurm, supplies
+from praxic.workflow import engine, machines, slurm, supplies
 from tests.workflow.helpers import CPU, GPU, MixedCase, SlurmCase
 from tests.workflow.unit.test_supplies import QueueCase
 
@@ -28,7 +28,7 @@ class Base(QueueCase):
 
     def settle(self, pool):
         """What a worker of this pool would write down after a few looks."""
-        log, suppliers = self.log(pool), supplies.Suppliers(self.study.home, ask=slurm.Scheduler)
+        log, suppliers = self.log(pool), supplies.Suppliers(self.study.home, ask=machines.poll)
         for _ in range(3):
             supplies.settle(log, suppliers)
         return log.made
@@ -212,7 +212,7 @@ class Waits(Base):
 
 
     def suppliers(self):
-        return supplies.Suppliers(self.study.home, ask=slurm.Scheduler)
+        return supplies.Suppliers(self.study.home, ask=machines.poll)
 
     def test_the_end_of_a_supplier_does_not_count_against_its_correction(self):
         """A client points the wait elsewhere just before a worker writes that the old supplier ended."""
@@ -265,7 +265,7 @@ class Waits(Base):
         s.submit("mesh")
         b = s.submit("solve")["pool"]
         asked = []
-        suppliers = supplies.Suppliers(s.home, ask=lambda ids: asked.append(clock.return_value) or slurm.Scheduler(ids))
+        suppliers = supplies.Suppliers(s.home, ask=lambda *a, **kw: asked.append(clock.return_value) or machines.poll(*a, **kw))
         log = self.log(b)
         with mock.patch.object(time, "monotonic", return_value=0) as clock:
             for clock.return_value in range(600):
@@ -282,7 +282,7 @@ class Waits(Base):
         s.submit("side")
         b = s.submit("both")["pool"]
         asked = []
-        supplies.Suppliers(s.home, ask=lambda ids: asked.append(ids) or slurm.Scheduler(ids)).judge(self.log(b))
+        supplies.Suppliers(s.home, ask=lambda ref, ids, **kw: asked.append(sorted(ids.values())) or machines.poll(ref, ids, **kw)).judge(self.log(b))
         self.assertEqual(asked, [["1", "2"]])
 
     def test_a_worker_at_its_time_limit_says_what_it_waited_for(self):

@@ -350,7 +350,7 @@ class NothingIsForgotten(PartCase):
         "tag": "name hidden about",
         "tagged": "data tag source",
         # Work in progress stays with the study that started it. See part.json.
-        "pool": "name archived owner submitter jobs request outcomes problems delivered",
+        "pool": "name archived owner submitter jobs request outcomes problems delivered machine",
         "batch": "name pool number admitted operations report",
         "reservation": "operation batch",
         "sqlite_sequence": "name seq",
@@ -1521,7 +1521,7 @@ class Tags(PartCase):
         self.assertEqual(self.of("sol", part), ["old"])
         tags = self.study.tags()
         self.study.value("new", 1)
-        self.assertEqual(self.study.records.version, 13)
+        self.assertEqual(self.study.records.version, praxic.graph.records.VERSION)
         with praxic.open_study(self.root) as again:
             self.assertEqual((again.tags(), again.records.imported()), (tags, {}))
 

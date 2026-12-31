@@ -4,9 +4,9 @@ One short entry per choice: what, why, and when to look at it again. The records
 before the redesign are in the Git history up to `d46973f`.
 
 A decision about one module is in the log of that module:
-[graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39) and
+[graph](../praxic/graph/decisions.md) (R2 to R5, R15, R16, R19, R39, R55) and
 [workflow manager](../praxic/workflow/decisions.md) (R6, R20, R22, R31, R34 to R36,
-R40, R42 to R44, R46 to R50, R57). Part of R8 is there too.
+R40, R42 to R44, R46 to R50, R57, R60). Part of R8 is there too.
 
 ## R1. Declare inputs and outputs, do not discover them (2026-12-24)
 
@@ -404,7 +404,7 @@ for one user. Offering a device still requires checking with other users.
 Format 10 records which inputs were given inline. Guessing from a name like
 `a.device` broke shared inputs and could replace another source on clone.
 Reading leaves a format 9 study as it is, so a copy can be inspected. The first
-change marks it as format 10, and earlier versions then stop.
+change upgrades it directly to the current format.
 
 Only the study is readable across formats. On 2026-12-29 we removed what kept
 the GPU study running while Praxic changed: collecting batches of earlier
@@ -412,15 +412,13 @@ versions, and warnings about workers that ignored settings. None of the 101
 studies checked needed those warnings. Revisit the reader once no studies need format 9.
 
 Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decisions.md#r57-keep-the-state-of-pools-in-the-study-database-2026-12-30).
-Formats 9 and 10 can be read, and the first change upgrades them. A study with
-open pools or unread failures of an earlier version refuses that change, because
-only the version that wrote them can read them.
 
-Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30). It keeps the
-pools of format 11, so open pools of that format carry over.
-
+Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30).
 Format 13 (2026-12-31) adds the record of [what imports brought](#r67-a-part-of-a-study-is-a-study-2026-12-30).
-Pools and tags carry over.
+Format 14 adds the [machine](#r69-prototype-machine-adapters-2026-12-30) of a pool.
+Formats 9 to 13 can be read. The first change preserves tags and import records where they exist.
+An open pool or an unread failure prevents the upgrade. Finish and collect with the submitting
+version first, because its workers and batches must agree on their format.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
@@ -893,7 +891,7 @@ graph already has, so a correction is not hidden behind the first failure.
   where it is and gives up with its dead supplier.
 - A report says that held work uses a correction only after reading that in its log. The plan alone cannot
   know: a worker can give up at the same moment.
-- Slurm jobs that can do nothing yet wait in the queue for the jobs of the other pool.
+- Slurm jobs that can do nothing yet wait in the queue for jobs on the same machine.
   Starting them at once paid for the wait, and a long mesh could use up their walltime.
 
 - Conditions have the word `awaiting-input` for this work, because `waiting` already means a result
@@ -930,6 +928,37 @@ names data, the later operation can have any name.
 Look at this again when that is designed, when waiting for whole pools costs
 much time, or when several hosts change a study.
 
+## R69. Prototype machine adapters (2026-12-30)
+
+One installed Python file prepares requests, submits, reads jobs and
+cancels them across studies. Praxic owns sizing, worker launch scripts,
+logs, reservations and recovery. Presets could not handle the workstation
+we tried. Giving adapters the pool would duplicate safety checks at every
+site. Bound each external call in a separate process so a stuck query
+cannot prevent a worker stop request.
+
+Use the same evidence for every machine. A slot closed by Praxic cannot
+start, even after a crash. Once a worker starts, an explicit terminal
+report can settle a silent slot. Warn about the job and affected work
+when a caller tries to retry. An archive alone hid this doubt from the
+caller. A queue omission never suffices. Requiring a
+worker exit stranded a remote job that ran out of memory. Trusting only
+the built-in name broke identical Slurm code installed by a site.
+
+When joining the branches (2026-12-31), we chose study format 14 for the
+machine name and external file digest, so they survive even if the pool
+folder disappears. Formats 12 and 13 already mean tags and import records.
+Batch format 11 requires both the waits of format 10 and the machine settings.
+Reusing either branch's number could let a worker miss an input or launch ranks incorrectly.
+
+Keep the same dispute record for all machines, by job ID as in
+[R31](../praxic/workflow/decisions.md#r31-save-the-job-name-before-requesting-an-allocation-2026-12-27).
+Only ask Slurm to hold jobs for tickets from the same machine and adapter version.
+Other workers can wait within their time limit. This lets a new adapter work without
+implementing queue dependencies.
+Finish active pools and collect unread reports before switching. Revisit
+trust and timeouts after trying a second real scheduler.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
@@ -960,16 +989,34 @@ Remove an entry when it is decided, and add a decision if it needs one.
   only failed files and results about to lose their names, and what cleans up the
   storage? Until then, choose a new operation name as well as new output names to keep
   both sets of results, and mirror diagnostics to stderr.
-- **Settings for one machine** (2026-12-30). The general Slurm request did not
-  work on DelftBlue at first: the site wanted a task count and refused memory
-  per node. The researcher wants anyone to be able to adapt Praxic to their own
-  machine, with presets or plugins, instead of one Slurm solution for all sites.
-  The researcher explained that saved settings are the smaller part. Someone whose
-  machine Praxic does not support should be able to write their own adapter for it.
-  The planned promise is now `machine-adapters`. How to do it is very uncertain, so
-  a working prototype comes first. Decide what an adapter can replace, and where it
-  lives so that several studies can use it. Until then pass the site's
-  options on each `submit`, with `--extra` for the ones Praxic does not know.
+- **Trust in machine adapters** (2026-12-31). A false terminal record can
+  release a silent worker's operations too soon. Reviewers also found
+  that an adapter reporting a live job can block confirmation after the
+  worker exits. Moving the installed file aside allows manual confirmation
+  but disables polling and cancellation through that file for other pools.
+  Decide how to override a false report and how to accept a repaired
+  adapter while a pool is open. Until there is a way to verify a change,
+  retain the exact installed source and check every job directly before
+  confirming. The study keeps the digest alone.
+- **Machine call limits** (2026-12-31). All three reviewers want calls
+  outside the study lock. Even two calls within their individual time
+  limits can exceed the two-second lock wait. Starting Python per job
+  slows large submissions. Two reviewers suggest longer or adjustable
+  limits because 1.5 seconds including startup can be too short for a
+  scheduler. Try a slow real queue before choosing the limits and which
+  checks to repeat after reacquiring the lock. Until then try small pools
+  and check previous requests before resubmitting after a timeout.
+- **Other machine policies** (2026-12-31). Reviewers could adapt several
+  kinds of queues. Multi-node launch, GPU isolation and job facts still
+  share a Slurm setting, and options still use Slurm terms. Try a second
+  real scheduler before separating these. Until then use Slurm steps
+  for multiple nodes, `extra` for site arguments and `check_options` for
+  checks even on reuse. Keep `machine-adapters` planned.
+- **A spare can repeat finished work** (2026-12-31). A reviewer found that
+  a stale filesystem lookup can hide a result published before the spare
+  took over a claim. This also happens without adapters. Revisit claim
+  takeover separately with delayed metadata tests. For now use one worker
+  where repeats are costly and make commands safe to repeat.
 - **CPU time and elapsed time** (2026-12-30). One comparison used a
   second of CPU time in a minute on a busy core. Reserved cores times
   elapsed time measures allocation. Measuring work across child processes

@@ -140,10 +140,29 @@ limits on CPUs, memory and concurrent jobs per user.
   on the writer host where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. A study from before format 11 with an open pool
-  or an unread failure can be read, but refuses every change until then.
-  If that version is gone, verify that the pool has stopped, move its folder out of
-  `.praxic/batches` and remove `.praxic/active-pools.json` or `.praxic/unreported`.
+  reports with the submitting version. A study from before format 14 with an open
+  pool or an unread failure can be read, but refuses every change until then.
+  Since format 11 Praxic keeps reservations in the database. Moving files cannot release
+  them. Use the submitting checkout to finish recovery. For formats 9 and 10
+  only, if that version is gone, verify that the pool has stopped, move its
+  folder out of `.praxic/batches` and remove `.praxic/active-pools.json` or
+  `.praxic/unreported`.
+- **Machine adapters are a prototype.** Workers need Linux, the same paths
+  and Praxic installation, and shared storage. Multiple nodes still require
+  Slurm steps. Try a [small study](../examples/machines/README.md) first.
+  Keep the adapter, its dependencies and the same machine environment while
+  jobs are open. Praxic checks the external Python file only. Keep an exact
+  copy to restore if it changes. External calls can time out after 1.5 seconds
+  (65 for submission). A false end can release a silent remote worker's work
+  too early. Check the machine before retrying. A false active report can
+  veto confirmation while the adapter still reports it. If the file is
+  missing, including after moving it aside, stop jobs directly, verify
+  every worker stopped and use `collect POOL --confirm-ended` on the
+  submitting host. The worker stop marker alone cannot stop a job waiting
+  in the queue.
+- **A spare worker may repeat a command** if shared storage temporarily
+  hides a finished result. Make commands safe to repeat. Use a single
+  worker if a second execution is costly.
 - **A pool that Praxic cannot read** holds up the work it contains, and
   `collect` without a name ends with an error after collecting the others. Wait or
   restore the files. Otherwise verify that it stopped and use
@@ -156,7 +175,7 @@ limits on CPUs, memory and concurrent jobs per user.
   users, but one of your own jobs could have it after Slurm started counting again.
   Praxic leaves disputed numbers alone until the queue answers successfully
   and Slurm reports only the expected name. Retry after the outage.
-- **A job that you rename** is no longer recognised. Praxic keeps its work reserved
+- **A job whose name is changed or shortened** is no longer recognised. Praxic keeps its work reserved
   until the worker reports its end, and does not call `scancel` for it. Restore the name with
   `scontrol update JobId=NUMBER JobName=NAME`, which the warning gives.
 - **A pool folder that you move back or restore** is unknown to the study until
@@ -177,12 +196,13 @@ limits on CPUs, memory and concurrent jobs per user.
   once. Only one result counts, but a command that also writes outside its run
   directory may do so twice. Declare those files as outputs instead.
 - **Work that waits for another pool** has these limits:
-  - A Slurm job waits for all jobs of that pool, not only for the operation it
-    needs. If other work there takes long, use `add` on that pool instead, or pass your own
-    `--extra=--dependency=...`. If the inputs come from several pools, the job waits for all of
-    them, even if some commands need only one.
+  - An automatic Slurm dependency can hold a job until all jobs supplying inputs on the
+    same machine have ended. For a pool open to additions with idle time, it waits
+    only for them to start. If other work there takes long, use `add` on that pool
+    instead, or pass your own `--extra=--dependency=...`.
   - A job that has started waits inside its walltime. If that runs out, collect
-    and submit again. This happens after a local run, and after any correction: a job in the
+    and submit again. Waiting uses walltime across machines, on adapters without queue
+    dependencies, for local inputs and after a correction. A job in the
     queue was only held back until the failed attempt ended, and Praxic does not change the conditions of
     submitted jobs. A warning names these pools.
   - If you change an operation while an earlier version of it runs, you cannot start
@@ -192,7 +212,8 @@ limits on CPUs, memory and concurrent jobs per user.
   - If a scheduler or host cannot say whether the other pool ended, the wait goes on,
     and `status` shows for what. Collect that pool to resolve it. Compute nodes without `squeue`
     and `sacct` only notice workers that signed off and jobs whose end a client has already seen.
-  - If a worker vanishes without a word on another node, it takes about a minute until Slurm is asked.
+  - If a worker vanishes on another node, its last heartbeat can delay a check of the
+    machine by about a minute. Keep the supplier's adapter available to waiting workers.
   - Work can only wait for an operation that is declared and already in a pool, not
     for one that depends on a later choice.
   - The Slurm conditions were only tested with stand-ins for its commands.
@@ -374,14 +395,17 @@ limits on CPUs, memory and concurrent jobs per user.
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **Studies in formats 9 to 12** can be read. The first change makes them format 13,
-  which earlier versions refuse. Finish and collect batches from before format 11 with the
+- **Studies in formats 9 to 13** can be read. The first change makes them format 14,
+  which earlier versions refuse. Finish and collect older batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
   to keep the input.
 - **Automatic file names depend on the study.** A template declared before the
   names `in-x` and `out-y` keeps `x` and `y` when you declare it again, but the same
   script gives the new names in a new study. Look in `praxic plan`, or name the files.
+- **The separate machine adapter prototype** also used format 12, with a different
+  database layout. Open studies made there with the prototype. There is no automatic
+  conversion for those studies.
 - **No migration** from studies of the old system before format 9.
 - **No protection against cheating.** Anyone who can write to the study can change
   its record.
