@@ -83,13 +83,16 @@ judge it.
 rest on, as a study of their own. Someone can check it, continue it or bring it into
 another study, and it says what is missing.
 
-## Planned
-
-### Adaptive and concurrent work
-
 **safe-together**: Several agents can work on one study from different machines
 without damaging it or losing each other's work. A change that cannot be made
 safely now is refused before anything is written, and says why.
+
+**import-again**: I can copy another study into mine and work on the copy. When I
+import it again, its changes arrive and mine stay, and I am told if both changed the
+same thing. I can also discard my changes and get exactly what the other study has
+now. Neither changes my work outside the copy.
+
+## Planned
 
 ### Adapting and checking runs
 

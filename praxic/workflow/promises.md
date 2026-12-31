@@ -46,9 +46,8 @@ collected. If a worker is lost, remaining workers that fit take over its unfinis
 operations.
 
 **queued-once**: The same operation is never submitted twice at the same time,
-even across concurrent callers or when a submission reply is lost. This holds
-while all changes to a study come from one host at a time. If Praxic cannot tell
-whether earlier work ended, it says what is missing, you can confirm the end
+even across concurrent callers or when a submission reply is lost. If Praxic cannot
+tell whether earlier work ended, it says what is missing, you can confirm the end
 yourself, and other work you name can continue meanwhile.
 
 ## Left open
