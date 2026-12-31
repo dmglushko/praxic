@@ -12,7 +12,7 @@ import sqlite3
 import time
 
 from .store import Error, dumps
-from .twins import asked
+from .twins import Known, asked
 from .workflow import engine, failures, slurm
 
 TRIES = 3  # allocations that may end while a command runs before we give up on it
@@ -34,12 +34,13 @@ class Follower:
         self.reports = {}  # {pool: its last report}
         self.watched = {}  # pools to look at until their last report, also if somebody else collects it
         self.mine = set()  # those of them that we or an earlier process submitted
-        self.others = set()  # pools that do work equal to ours, whoever asked for it
         self.limited = {}  # {pool that did not get all its jobs: the limit that Slurm named}
         self.unclear = {}  # {pool of unknown state: (what we last saw of it, since when)}
         self.cancelled = {name for name in study.batches.state.active()  # before us, so that does not mean us
                           if (study.batches.path(name) / "cancel").exists()}
         self.refusal = None  # (the last limit that Slurm named, pools that worked then, when)
+        self.cut = Known()  # commands that ended with somebody else's cancelled pool, until the next plan
+        self.cut_in = {}  # {operation: that pool}
         self.lost = {}  # {work: (operation, recipe, resources, inputs, pools that ended while it ran)}
         self.unfit = {}  # {operation: why no job of ours can run it}, at the last look
         self.fails = {}  # {operation: the one like it that failed}, at the last look
@@ -93,7 +94,7 @@ class Follower:
         """Pools that we have to hear from: our own, and all with work that we need."""
         self.mine.update(self._own())
         for name, record in self.study.batches.state.active().items():
-            if name in self.mine or name in self.others or any(
+            if name in self.mine or any(
                     not wanted.isdisjoint(batch.operations) for batch in record.batches.values()):
                 self.watched[name] = None
         return list(self.watched)
@@ -172,9 +173,14 @@ class Follower:
         held = {op: pool for pool, record in study.batches.state.active().items() for op in record.reserved}
         study._restore_inputs(self.targets)
         plan, commands, waits, self.fails = self._plan(held)
-        self.others = {held[op] for op in waits.values()}
+        others = {held[op] for op in waits.values()}  # pools that do work equal to ours, whoever asked for it
+        self.watched |= dict.fromkeys(others)
+        cut, self.cut = self.cut.among(commands)[0], Known()
+        if cut:
+            self._stop(", ".join(sorted({self.cut_in[name] for name in cut.values()})))
+            return None
         if not plan["run"]:
-            waiting = {held[op] for op in held.keys() & self._operations(plan["inspected"])} | self.others
+            waiting = {held[op] for op in held.keys() & self._operations(plan["inspected"])} | others
             if not waiting:
                 self.idle = True
                 for pool in self._own():
@@ -268,10 +274,29 @@ class Follower:
                 self.unclear[pool] = sight, time.monotonic()
         else:
             self.unclear.pop(pool, None)
-        needed = pool in self.mine | self.others or any(
-            not self.wanted.isdisjoint(part["unfinished"]) for part in (report, *report.get("additions", {}).values()))
-        if report.get("cancelled") and pool not in self.cancelled and needed:
-            self.stopped = f"Pool {pool} was cancelled. Start praxic follow again to continue"
+        if report.get("cancelled") and pool not in self.cancelled:
+            if pool in self.mine:
+                self._stop(pool)
+            elif not report["running"]:
+                self._cut(pool, report)
+
+    def _stop(self, pool):
+        self.stopped = f"Pool {pool} was cancelled. Start praxic follow again to continue"
+
+    def _cut(self, pool, report):
+        """Remember what somebody cancelled. It ends us only if the next plan would start the same work again."""
+        for part, manifest, results in self._left(report):
+            for name in manifest["tasks"].keys() & set(part["unfinished"]):
+                self.cut.hold(name, manifest["tasks"][name], results)
+                self.cut_in[name] = pool
+
+    def _left(self, report):
+        """(report, manifest, results) of each batch that an ended pool did not finish."""
+        for part in (report, *report.get("additions", {}).values()):
+            if part["unfinished"]:
+                folder = self.study.root / report["archive"] / part.get("directory", ".")
+                manifest = engine.load(folder)
+                yield part, manifest, engine.results(folder, manifest)
 
     def _ended(self, pool, report):
         """Remember what an allocation did not finish.
@@ -279,26 +304,21 @@ class Follower:
         Only a command that it was running counts, or one could give up on
         steps that never had a turn. If it neither ran nor finished anything, all count.
         """
-        parts = [(report, "."), *((part, part["directory"]) for part in report.get("additions", {}).values())]
-        begun = [name for part, _ in parts for name in part.get("interrupted", ())]
-        progress = any(state != "unfinished" for part, _ in parts for state in part["operations"].values())
+        parts = [report, *report.get("additions", {}).values()]
+        begun = [name for part in parts for name in part.get("interrupted", ())]
+        progress = any(state != "unfinished" for part in parts for state in part["operations"].values())
         if pool in self.limited and not begun and not progress:
             # Another pool like this one would not start them either.
             raise _Fatal from Error(f"{self.limited[pool]}. The jobs that Slurm did accept cannot run "
-                                    + ", ".join(name for part, _ in parts for name in part["unfinished"]))
-        for part, folder in parts:
-            counted = part.get("interrupted", ()) if begun or progress else part["unfinished"]
-            if not counted:
-                continue
-            folder = self.study.root / report["archive"] / folder
-            manifest = engine.load(folder)
-            results = engine.results(folder, manifest)
-            for name in counted:
+                                    + ", ".join(name for part in parts for name in part["unfinished"]))
+        for part, manifest, results in self._left(report):
+            for name in part.get("interrupted", ()) if begun or progress else part["unfinished"]:
                 if not (task := manifest["tasks"].get(name)):
                     continue
+                inputs = failures.inputs(task, results)  # what it really got, also for those that share it
                 for step in (task, *(twin for twin in manifest["twins"].values() if twin["of"] == name)):
                     # The same after a restart of the command, but not after a change to it.
-                    inputs, resources = failures.inputs(step, results), asked(step)
+                    resources = asked(step)
                     one = self.lost.setdefault(dumps([step["recipe"], resources, inputs]),
                                                (name, step["recipe"], resources, inputs, set()))
                     one[-1].add(pool)

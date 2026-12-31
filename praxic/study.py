@@ -663,15 +663,14 @@ class Study(Graph):
         The answer comes from the graph as it is now, so neither can overlook
         what stands in the way, also far above. ``add`` can put failures
         among all that the targets rest on into the report. It also gets the data that is
-        not up to date or whose bytes are missed. Without targets this looks at
+        not up to date or would have to be made again. Without targets this looks at
         everything except steps that are no longer chosen themselves. Nobody asks for those.
         Then a success only means that nothing is left that could run, because nobody named
-        the claims that need a person.
+        the claims that need a person. A new plan says so, whatever happened before.
         """
         self.records.refresh(now=True)
         links = Links(self)
-        names = choices.goals(self, self._targets(targets), links) if targets else [
-            d for op in self.operations() for d in op["outputs"].values()]
+        names = choices.goals(self, self._targets(targets), links) if targets else self._results_and_loose_ends()
         states = self.states(names, links=links)
         above, dropped = states.keys(), set()
         if not targets and (asked := [n for n in names if states[n]["state"] != UNCHOSEN]) != names:
@@ -683,11 +682,11 @@ class Study(Graph):
         above = sorted(above, key=lambda n: self.records.data[n]["rank"])
         current = all(states[n]["state"] in FINE for n in names)
         gone = self._without_bytes(self._goals_and_steps(targets, links)) if targets else []
+        plan = {"run": [], "reused": {}} if current and not gone else self._plan(*targets)
         shown = {n: states[n] for n in above}
         check = self._check_report(shown)
         self._observe(check, shown, links=links, states=shown)
-        needs = [d for n in check["problems"] if (op := self.producer(n)) for d in op["inputs"].values()]
-        add(check, {*check["problems"], *gone, *self._without_bytes(needs)})
+        add(check, {*check["problems"], *gone, *(d for op in plan["run"] for d in op["outputs"].values())})
         if refused := {self.producer(n)["name"]: f"{n} cannot be followed: {links.steps(n)[1]}"
                        for n in above if states[n]["state"] == UNFOLLOWED}:
             report["not_followed"] = refused
@@ -697,8 +696,14 @@ class Study(Graph):
             report["not_restored"] = gone
         summarize(report)
         asked = set(names)
-        return {**report, "succeeded": report["succeeded"] and not gone and (current or not targets), "current": current,
+        done = not (gone or plan["run"] or plan["reused"]) and (current or not targets)
+        return {**report, "succeeded": report["succeeded"] and done, "current": current,
                 "problems": {n: entry for n, entry in check["problems"].items() if n in asked}}
+
+    def _results_and_loose_ends(self):
+        """All results, and what no step uses. The state of a step tells about the values and claims that it uses."""
+        claims = {rule["claim"] for rule in self.records.rules.values()}
+        return [n for n in self.names() if self.producer(n) or not self.records.users.get(n) and n not in claims]
 
     def _without_bytes(self, names):
         """Those that have a result whose stored copy was deleted."""
@@ -979,9 +984,9 @@ class Study(Graph):
         known, links = Known(), Links(self)
         for name, entry in self.batches.state.failures().items():
             op = self.records.ops.get(name)
-            if name in names and op and ("blocked_by" not in entry or entry.get("shared")) and (
+            if name in names and op and ("blocked_by" not in entry or "ran" in entry) and (
                     self._last_failure(op, entry, links)):
-                known.fail(name, self.recipe(op), self._resources(op), entry["inputs"])
+                known.fail(name, self.recipe(op), self._resources(op), entry.get("ran", entry["inputs"]))
         return known
 
     def _tasks(self, plan, *, dry_run=False):
@@ -1571,9 +1576,11 @@ class Study(Graph):
         """A failure applies to this declaration, even for an attempted fresh repeat.
 
         Include resource limits and the results then in place. These affect
-        reporting only. A successful reuse can replace a result without a batch.
+        reporting only. A successful reuse can replace a result without a batch,
+        but not with one whose stored copy was deleted.
         """
-        runs = {n: self.data(n)["run"] for n in op["outputs"].values()}
+        lost = self._without_bytes(op["outputs"].values())
+        runs = {n: None if n in lost else self.data(n)["run"] for n in op["outputs"].values()}
         return digest(dumps([self.records.op_ids[op["name"]], op["does"], self.recipe(op), self.spec_of(op)["resources"],
                              op["inputs"], op["outputs"], runs]))
 

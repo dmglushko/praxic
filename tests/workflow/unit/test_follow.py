@@ -104,6 +104,20 @@ class Answers(FollowCase):
         self.copy("after", "z.out")
         self.refused(failed="z", blocked="after")
 
+    def test_without_names_it_also_tells_about_what_no_step_uses(self):
+        s = self.study
+        self.copy("b", "one")
+        s.value("spare", 7)
+        s.claim("idea", "Maybe")
+        s.claim("used", "The input does not matter")
+        s.ignore("x", because="used", given={}, template="copy")
+        for name in ("spare", "idea", "used"):  # b takes the last one into account, so its own state is enough
+            s.withdraw(name, "I was wrong")
+        for ask in (s.run, self.follow):
+            report = ask()
+            self.assertEqual((report["succeeded"], report["current"], list(report["problems"])), (True, False, ["spare", "idea"]))
+            self.assertFalse(ask("idea")["succeeded"])
+
     def test_a_rule_above_the_target_that_fails(self):
         s = self.study
         self.decide("root", self.chooser("d", ["d", step("a", "one")]))
@@ -252,6 +266,54 @@ class Allocations(FollowCase):
         report = self.follow("d", _tell=tell)
         self.assertTrue(report["succeeded"], (report, self.lines))
 
+    def waiting(self, action):
+        """Follow ``twin`` while a pool of the researcher computes the same as ``orig``. Act after the first look."""
+        self.slow()
+        for name in ("orig", "twin"):
+            self.study.use("slow", name=name, inputs={"x": "one"}, outputs={"o": f"{name}.out"})
+        pool, looks, look = self.study.submit("orig", idle_seconds=30)["pool"], [], Follower._launch
+        self.working(pool)
+
+        def then(follower):
+            look(follower)
+            looks.append(1)
+            if len(looks) == 1:
+                self.assertIn("twin waits for orig, which does the same work", self.lines)
+                action(pool)
+
+        with mock.patch.object(Follower, "_launch", then):
+            return self.follow("twin")
+
+    def test_cancelling_equal_work_that_it_waits_for_ends_it(self):
+        def cancel(pool):
+            self.study.cancel(pool)
+            self.finish(pool)
+            self.go()
+
+        report = self.waiting(cancel)
+        self.assertIn("was cancelled", report.get("stopped", ""), self.lines)
+        self.assertEqual((report["succeeded"], self.jobs()), (False, 1))
+
+    def test_cancelling_a_pool_whose_equal_work_is_done_ends_nothing(self):
+        def cancel(pool):
+            self.go()
+            self.wait_for(lambda: self.study.collect(pool)[pool]["ran"])
+            self.study.cancel(pool)
+
+        report = self.waiting(cancel)
+        self.assertTrue(report["succeeded"], (report, self.lines))
+        self.assertEqual(self.jobs(), 1)
+
+    def test_cancelling_equal_work_that_is_not_needed_any_more_ends_nothing(self):
+        def cancel(pool):
+            self.study.cancel(pool)
+            self.finish(pool)
+            self.study.use("slow", name="twin", inputs={"x": 7}, outputs={"o": "twin.out"})
+            self.go()
+
+        report = self.waiting(cancel)
+        self.assertTrue(report["succeeded"], (report, self.lines))
+
     def test_the_time_limit_of_each_step_counts(self):
         tries = self.root / "tries"
         for name, seconds in (("short", 1), ("long", 30)):
@@ -277,6 +339,40 @@ class Allocations(FollowCase):
         for _ in range(2):
             self.assertFalse(self.follow("d")["succeeded"])
             self.assertEqual(tries.read_text(), "x\n", self.lines)
+
+    def test_a_shared_command_failed_only_with_the_inputs_that_it_got(self):
+        s, tries = self.study, self.root / "tries"
+        s.claim("ignore", "The tag does not matter")
+        s.template("tagged", ["sh", "-c", f"echo {{tag:value}} >> {tries}; test {{tag:value}} = 2 && cat {{x:path}} > {{o}}"],
+                   outputs=["o"])
+        for name, tag in (("a", 1), ("b", irrelevant(2, because="ignore", given={})), ("c", 2)):
+            s.use("tagged", name=name, inputs={"x": "one", "tag": tag}, outputs={"o": f"{name}.out"})
+        for _ in range(2):  # b has only seen the failure of a, and is not tried again
+            self.assertFalse(self.follow("a", "b")["succeeded"])
+            self.assertEqual(tries.read_text(), "1\n", self.lines)
+        report = self.follow("c")
+        self.assertTrue(report["succeeded"], (report, self.lines))
+        self.assertEqual(tries.read_text(), "1\n2\n")
+
+    def test_a_command_given_up_was_tried_only_with_the_inputs_that_it_got(self):
+        s, tries = self.study, self.root / "tries"
+        s.claim("ignore", "The tag does not matter")
+        s.template("tagged", ["sh", "-c", f"echo {{tag:value}} >> {tries}; if test {{tag:value}} = 1; then for f in {self.home}/*.pid; "
+                                          "do kill -9 $(cat $f); done; sleep 9; fi; cat {x:path} > {o}"], outputs=["o"])
+
+        def use(name, tag):
+            s.use("tagged", name=name, inputs={"x": "one", "tag": tag}, outputs={"o": f"{name}.out"})
+
+        def tell(line):
+            self.lines.append(line)
+            if "allocation 3 of 3" in line:
+                use("c", 2)
+
+        use("a", 1)
+        use("b", irrelevant(2, because="ignore", given={}))
+        report = self.follow(_tell=tell)
+        self.assertEqual((report["succeeded"], report["ran"], report["unfinished"]), (False, ["c"], ["a"]), report)
+        self.assertEqual(tries.read_text(), "1\n1\n1\n2\n")
 
 
 class Deleted(FollowCase):
@@ -309,6 +405,41 @@ class Deleted(FollowCase):
                     self.assertEqual((report["succeeded"], list(report["failed"])), (False, ["k"]), report)
                     self.assertIn(why, report["failed"]["k"]["error"])
             self.assertTrue(self.follow("free")["succeeded"])
+
+    def test_a_chain_of_them_is_followed_to_the_command_that_cannot_run(self):
+        s = self.study
+        s.template("wide", ["sh", "-c", "(cat {x:path}; echo k) > {o}"], outputs=["o"], resources={"memory": 5000})
+        s.template("once", ["sh", "-c", f"test ! -e {self.root}/broken && (cat {{x:path}}; echo k) > {{o}}"], outputs=["o"])
+        s.template("more", ["sh", "-c", "(cat {x:path}; echo m) > {o}"], outputs=["o"])
+        for template, why in (("once", "Exit status 1"), ("wide", "needs 5000 MiB")):
+            for name, use, source in (("a", template, "one"), ("b", "more", "a.out"), ("c", "more", "b.out")):
+                s.use(use, name=name, inputs={"x": source}, outputs={"o": f"{name}.out"})
+            s.value("one", template)
+            self.assertTrue(s.run("c")["succeeded"])
+            s.drop("a.out", "b.out", "c.out")
+            self.write("broken", "")
+            s.use("more", name="new", inputs={"x": "c.out"}, outputs={"o": "new.out"})
+            for targets in ((), ("new",), (), ("c",)):  # the first one collects the failure, the others only know of it
+                with self.subTest(template, targets=targets):
+                    report = self.follow(*targets, memory=1000)
+                    self.assertEqual((report["succeeded"], list(report["failed"])), (False, ["a"]), report)
+                    self.assertIn(why, report["failed"]["a"]["error"])
+            (self.root / "broken").unlink()
+            s.remove("new", cascade=True)
+
+    def test_a_step_that_was_declared_again_is_tried_once(self):
+        s, tries = self.study, self.root / "tries"
+        s.template("once", ["sh", "-c", f"echo x >> {tries}; test ! -e {self.root}/broken && (cat {{x:path}}; echo k) > {{o}}"],
+                   outputs=["o"])
+        self.decide("d", step("a", "one", use="once"))
+        self.assertTrue(self.follow("d")["succeeded"])
+        s.drop("a.out")
+        s.remove("a", cascade=True)
+        self.write("broken", "")
+        for _ in range(2):
+            report = self.follow("d")
+            self.assertEqual((report["succeeded"], list(report["failed"])), (False, ["a"]), report)
+            self.assertEqual(tries.read_text(), "x\nx\n")
 
 
 class Trouble(FollowCase):

@@ -1,16 +1,19 @@
 """Random histories of decisions: chosen, exchanged, dropped, withdrawn and restored, with equal work under several names.
 
-Results are deleted, sometimes when their command does not work any more, and equal commands
-allow different times. Pools are cancelled and collected before the follower looks.
+Results are deleted, also several in a row, sometimes when their command does not work any more. Equal
+commands allow different times or differ in an input that a claim calls irrelevant. Pools are cancelled and
+collected before the follower looks, its own and those of a researcher whose work it waits for.
 
 After every change somebody asks for some results. Whatever happened before:
 
 - No command that succeeded ever starts again, under any name, unless its result was
   deleted or its pool cancelled. One that failed starts at most once per call and time limit. The
   report names everything that started.
-- Success means that everything asked for is up to date and can be read, with all steps that its
-  decisions chose. Without names, only what was withdrawn may be left.
-- A step is not blocked by an equal one that had less time.
+- Success means that nothing asked for or chosen is missing or failed: everything named is up to date and can
+  be read, with all steps that its decisions chose. Without names, only what was withdrawn may be left.
+- A step is not blocked by an equal one that had less time or got another input.
+- Another process gives the same answer, and it names the failure that blocks a row of deleted results.
+- Cancelling a pool ends the follower exactly if it still needs unfinished work of it.
 - No step has two owners, and the call ends.
 
 Every command appends its name to its input, so different work has different contents, and
@@ -21,7 +24,7 @@ import random
 from collections import Counter
 from unittest import mock
 
-from praxic import Error
+from praxic import Error, irrelevant
 from praxic.unattended import Follower
 from praxic.workflow import engine, slurm
 from praxic.workflow.batches import Batches
@@ -49,8 +52,15 @@ class History(DecisionCase):
                                          "(cat {x:path}; echo; echo flaky) > {o}"], outputs=["o"])
         s.template("say", ["sh", "-c", f"echo say $(cat {{x:path}}) >> {self.log}; cp {{x:path}} {{next}}"],
                    outputs=["next"], chooses="next")
+        # Fails with one tag, although a claim may say that the tag does not matter.
+        s.template("tagged", ["sh", "-c", f"echo tagged {{tag:value}} $(cat {{x:path}}) >> {self.log}; test {{tag:value}} = 2 && "
+                                          "(cat {x:path}; echo; echo tagged) > {o}"], outputs=["o"])
+        s.claim("ignore", "The tag does not matter")
+        s.template("gate", ["sh", "-c", f"echo gate $(cat {{x:path}}) >> {self.log}; while test -e {self.root}/shut; do sleep 0.01; "
+                                        "done; (cat {x:path}; echo; echo gate) > {o}"], outputs=["o"])
         s.value("two", 2)
         self.deleted = Counter()  # commands whose results were deleted
+        self.exempt = set()  # steps with an input that a claim calls irrelevant
         self.killed = 0  # commands that a cancellation may have ended
         self.endless()
         for name in DECISIONS:
@@ -102,7 +112,7 @@ class History(DecisionCase):
     def change(self):
         s, roll = self.study, self.roll
         what = roll.choice(["choose", "choose", "choose", "swap", "drop", "withdraw", "restore", "restore", "source",
-                            "remove", "delete", "delete", "build", "break"])
+                            "remove", "delete", "delete", "build", "break", "row", "row", "exempt", "exempt"])
         names = s.names()
         try:
             if what == "choose":
@@ -127,26 +137,60 @@ class History(DecisionCase):
                 made = [n for n in names if s.producer(n)]
                 weak = [n for n in made if s.producer(n)["does"].endswith("flaky") and s.run_of(n)]
                 name = roll.choice(weak if weak and roll.random() < 0.7 else made)
-                made = s.read(name).decode().split()
-                s.drop(name)
-                if name.endswith(".next"):
-                    command = ["say", *made]
-                else:  # ``twice`` puts its name between two copies of its input
-                    half = len(made) // 2
-                    twice = made == [*made[:half], "twice", *made[:half]]
-                    command = ["twice", *made[:half]] if twice else [made[-1], *made[:-1]]
-                self.deleted[" ".join(command)] += 1
+                self.delete(name)
                 if roll.random() < 0.6:
                     (self.root / "broken").touch()
                     self.copy("mine2", name)
             elif what == "break":
                 broken = self.root / "broken"
                 broken.unlink() if broken.exists() else broken.touch()
+            elif what == "row":  # several results in a row are gone, and something new needs the last one
+                (self.root / "broken").unlink(missing_ok=True)
+                s.value("start", roll.randrange(100, 10**6))
+                s.use("flaky", name="r0", inputs={"x": "start"}, outputs={"o": "r0.out"})
+                self.copy("r1", "r0.out")
+                self.copy("r2", "r1.out")
+                self.prepare("r2")
+                for name in ("r2.out", "r1.out", "r0.out")[roll.choice([0, 1]):]:
+                    self.delete(name)
+                (self.root / "broken").touch()
+                if roll.random() < 0.5:  # The failure is older than the step that needs it, and nothing else fails.
+                    self.prepare("r0")
+                    for name in DECISIONS:
+                        self.says(name)
+                    for name in {"t0", "t1", "t2"} & s.records.ops.keys():
+                        self.copy(name, "one")
+                self.copy("mine2", "r2.out")
+            elif what == "exempt":
+                x = roll.choice(["one", "two"])
+                for name, tag, free in roll.choice([[("t0", 1, 0), ("t1", 2, 1), ("t2", 2, 0)], [
+                        (name, roll.choice([1, 2]), roll.random() < 0.5) for name in ("t0", "t1", "t2")]]):
+                    self.exempt.discard(name)
+                    if free:
+                        self.exempt.add(name)
+                        tag = irrelevant(tag, because="ignore", given={})
+                    s.use("tagged", name=name, inputs={"x": x, "tag": tag}, outputs={"o": f"{name}.out"})
             elif what == "build":
-                self.copy("mine2", roll.choice([n for n in names if n.endswith(".out") and not n.startswith("mine")]))
+                self.copy("mine2", roll.choice([
+                    n for n in names if n.endswith(".out") and not n.startswith(("mine", "theirs", "twin"))]))
         except (Error, IndexError) as exc:
             what = f"{what}, refused: {exc}"
         self.history.append(what)
+
+    def delete(self, name):
+        made = self.study.read(name).decode().split()
+        self.study.drop(name)
+        if name.endswith(".next"):
+            command = ["say", *made]
+        else:  # ``twice`` puts its name between two copies of its input
+            half = len(made) // 2
+            twice = made == [*made[:half], "twice", *made[:half]]
+            command = ["twice", *made[:half]] if twice else [made[-1], *made[:-1]]
+            command[:1] = ["tagged", "2"] if command[0] == "tagged" else command[:1]
+        self.deleted[" ".join(command)] += 1
+
+    def prepare(self, *targets):
+        self.study.run(*targets)
 
     def ask(self, *targets):
         """What the researcher does after each change."""
@@ -155,14 +199,17 @@ class History(DecisionCase):
     def look(self):
         s = self.study
         some = self.roll.choice([n for n in STEPS if n in s.records.ops] or ["mine"])
-        targets = self.roll.choice([(some, "d"), (some, "e"), (), (), ("d",), ("e", "f"), ("mine",), *([("mine2",), ("mine2", "d")] if "mine2" in s.records.ops else [("d",)])])
+        targets = self.roll.choice([(some, "d"), (some, "e"), (), (), ("d",), ("e", "f"), ("mine",), *([("mine2",), ("mine2", "d")] if "mine2" in s.records.ops else [("d",)]),
+                                    *([("t0",), ("t1",), ("t2",)] if "t0" in s.records.ops else [])])
+        if self.history and self.history[-1] in ("row", "exempt") and self.roll.random() < 0.7:
+            targets = self.roll.choice([(), ("mine2",)] if self.history[-1] == "row" else [("t0", "t1"), ("t0", "t1"), ()])
         before = self.started()
         report = self.ask(*targets)
         self.history.append((targets, report["ran"], report["succeeded"]))
         said = f"seed {self.seed}: {self.history}\n{report}"
         new, again = self.started() - before, 0
         for command, count in new.items():
-            if command.startswith(("bad", "flaky", "slow")):
+            if command.startswith(("bad", "flaky", "slow", "tagged 1")):
                 again += max(0, count - (2 if command.startswith("slow") else 1))
             else:
                 again += max(0, before[command] + count - max(before[command], 1 + self.deleted[command]))
@@ -172,7 +219,8 @@ class History(DecisionCase):
         self.killed -= again
         for name in report["blocked"]:
             op = s.records.ops[name]
-            if op["does"].endswith("patient"):
+            own = op["does"].endswith("tagged") and s.read(op["inputs"]["tag"]) == b"2" and name not in self.exempt
+            if own or op["does"].endswith("patient"):
                 self.assertFalse(all(self.state(d) in s.FINE for d in op["inputs"].values()), said)
         fine = set(s.FINE)
         asked = [o for t in targets for o in s._results(t)]
@@ -180,7 +228,9 @@ class History(DecisionCase):
             if s.is_decision(name) and "chose" in s.show(name):
                 asked += [o for n in s.show(name)["chose"] for o in s._operation(n)["outputs"].values() if o not in asked]
         if not targets:
-            asked = [n for op in s.operations() for n in op["outputs"].values() if self.state(n) != "no longer chosen"]
+            used = {n for op in s.operations() for n in op["inputs"].values()} | {
+                rule["claim"] for rule in s.records.rules.values()}
+            asked = [n for n in s.names() if (s.producer(n) or n not in used) and self.state(n) != "no longer chosen"]
         good = all(self.state(n) in fine for n in asked)
         self.assertEqual(report["current"], good, said)
         if report["succeeded"] and targets:
@@ -218,7 +268,7 @@ class Local(History):
 class Unattended(History, FollowCase):
     """The same with ``follow``, which sometimes dies at a random moment and is started again.
 
-    Sometimes somebody cancels and collects its pool before it looks.
+    Sometimes somebody cancels and collects its pool before it looks, or the one it waits for.
     """
 
     deaths = [(engine, "create"), (Batches, "register"), (slurm, "submit"), (Follower, "_collected"), (Batches, "admit"),
@@ -237,7 +287,58 @@ class Unattended(History, FollowCase):
         self.finish(pool)
         self.history.append("cancelled")
 
+    def prepare(self, *targets):
+        super().prepare(*targets)
+        list(self.reports())
+
+    def reports(self):
+        """The final reports since the last time, also of pools that a killed follower started."""
+        for path in (self.root / ".praxic/history").rglob("report.json"):
+            if path.parent.name not in self.__dict__.setdefault("seen", set()):
+                self.seen.add(path.parent.name)
+                yield path.parent.name, engine.json.loads(path.read_text())
+
+    def wait_for_another(self, *targets):
+        """A pool of the researcher works on the same as ``twin``. It is cancelled after the first look."""
+        s, shut, looks, look = self.study, self.root / "shut", [], Follower._launch
+        shut.touch()
+        for name in ("turn", "theirs.out", "twin.out", "one"):
+            if name in s.names():
+                s.restore(name)
+        s.value("turn", self.roll.randrange(100, 10**6))
+        for name in ("theirs", "twin"):
+            s.use("gate", name=name, inputs={"x": "turn"}, outputs={"o": f"{name}.out"})
+        pool, what = s.submit("theirs", idle_seconds=30)["pool"], self.roll.choice(["work", "done", "changed"])
+        collected = self.roll.random() < 0.5
+        self.working(pool)
+        self.wait_for(lambda: self.started()[f"gate {s.read('turn').decode()}"])
+
+        def then(follower):
+            look(follower)
+            looks.append(1)
+            if len(looks) > 1:
+                return
+            if what == "done":
+                shut.unlink()
+                self.wait_for(lambda: s.collect(pool)[pool]["ran"])
+            s.cancel(pool)
+            if what == "work" or collected:
+                self.finish(pool)
+            if what == "changed":
+                self.copy("twin", "one")
+            shut.unlink(missing_ok=True)
+
+        with mock.patch.object(Follower, "_launch", then):
+            report = self.follow("twin", *targets)
+        self.history.append(f"cancelled {what} it waited for")
+        self.assertEqual("stopped" in report, what == "work", f"seed {self.seed}: {self.history}\n{report}")
+        self.assertEqual(self.state("twin.out") == "current", what != "work", f"seed {self.seed}: {self.history}\n{report}")
+        for left in s.status()["pools"]:
+            self.finish(left)  # it goes on with other work after such an end, and may be for nobody's targets now
+
     def ask(self, *targets):
+        if self.roll.random() < 0.3:
+            self.wait_for_another(*targets)
         reports = []
         while self.roll.random() < 0.4:
             owner, name = self.roll.choice(self.deaths)
@@ -261,23 +362,27 @@ class Unattended(History, FollowCase):
             self.assertIn("was cancelled", final["stopped"])
             self.cancelled = 0
         self.assertEqual(self.cancelled, 0, self.history)
+        if "r2" in final["blocked"]:
+            self.assertIn("r0", {*final["failed"], *final["unfinished"]}, f"seed {self.seed}: {self.history}\n{final}")
+        if self.roll.random() < 0.3:  # it knows of failures only from the study now
+            second = self.follow(*targets)
+            for key in ("succeeded", "current", "failed", "problems"):
+                self.assertEqual(second[key], final[key], f"seed {self.seed}: {self.history}\n{final}\n{second}")
         self.assertEqual(self.study.status()["pools"], {}, self.history)
-        # What a killed one started is in the reports of its pools.
         ran, failed, cut = [], {}, 0
-        for path in (self.root / ".praxic/history").rglob("report.json"):
-            if path.parent.name not in self.__dict__.setdefault("seen", set()):
-                self.seen.add(path.parent.name)
-                report = engine.json.loads(path.read_text())
-                for part in (report, *report.get("additions", {}).values()):
-                    ran += part["ran"]
-                    cut += len(part.get("interrupted", ()))
-                    failed |= {f"{path.parent.name}/{part.get('directory')}/{n}": f for n, f in part["failed"].items()}
+        for pool, report in self.reports():
+            for part in (report, *report.get("additions", {}).values()):
+                ran += part["ran"]
+                cut += len(part.get("interrupted", ()))
+                failed |= {f"{pool}/{part.get('directory')}/{n}": f for n, f in part["failed"].items()}
         self.killed += cut
         return {**final, "ran": ran, "failed": failed}
 
 
-# Those above 100 failed before: equal steps with unequal limits, deleted bytes that could not be made again.
-for kind, seeds, length in ((Local, (0, 1, 207, 221), 10), (Unattended, (0, 1, 236, 243), 5)):
+# Local 26 and 44 failed when equal steps had unequal limits. Each of the unattended ones found another fault: a cancelled
+# pool with equal work, also one that was done with it, a failure without its cause, a command that was
+# blamed for the inputs of another, and a success although a result could not be made again.
+for kind, seeds, length in ((Local, (0, 1, 26, 44), 10), (Unattended, (2, 4, 6, 34, 40), 5)):
     for seed in seeds:
         setattr(kind, f"test_history_{seed}", lambda self, seed=seed, length=length: self.wander(seed, length))
 del kind  # or it would be loaded as one more test case

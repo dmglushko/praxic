@@ -35,7 +35,8 @@ def update(state, pool, batch, manifest, pending, results, report):
             if outcome == "blocked":
                 entry["blocked_by"] = result.get("blocked_by") or task["of"]
                 if "blocked_by" not in result:
-                    entry["shared"] = True  # the command that failed was also its own
+                    # The command that failed was also its own, but it can have got other ignored inputs.
+                    entry["ran"] = inputs(manifest["tasks"][task["of"]], results)
             else:
                 log = result.get("facts", {}).get("log_file")
                 entry.update(error=result["error"], logs=[log] if log else report["logs"][name])
