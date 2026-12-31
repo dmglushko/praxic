@@ -212,10 +212,14 @@ were certainly never submitted. Collection takes one
 queue snapshot per machine and adapter digest before moving any selected batch.
 An ID on one machine says nothing about another. Submission and recovery
 check other active pools for that ticket on the same machine before saving
-it. Conflicting request names block signalling and release. The Slurm
-adapter checks every name reported for an allocation number, including
-when recovering a lost reply by name. Cancellation writes the pool
-stop marker first and passes the expected request name with each ticket.
+it. The Slurm adapter checks every name reported for an allocation number,
+including during recovery by name. The pool saves conflicts in `outcomes`
+under `disputes` until the name matches again. A conflict rules out
+cancelling by number or using that job's state to release work. A worker
+can still report its own exit. Every check during manual confirmation
+vetoes release on seeing a live job under a saved number. Cancellation
+tries the pool stop marker first and passes the expected request name
+with each ticket.
 Unnamed collection can finish healthy pools before reporting adapter errors.
 Automatic collection before new work still checks all selected pools first.
 Slurm also consults accounting for unresolved names and known IDs missing from the queue.
@@ -240,8 +244,9 @@ A worker claim contradicts a refusal. A recent claim without a registration
 also blocks manual confirmation. A recent heartbeat contradicts a terminal
 record. A terminal record for a silent worker counts with a warning naming
 the job. Automatic collection repeats the warning with the affected
-operations when reporting undelivered failures before a retry. An active
-queue entry or local process wins even after a previous worker signed off.
+operations when reporting undelivered failures before a retry. Additions
+check for the same notices on the operations they would actually add.
+A matching live queue entry or local process wins even after a previous worker signed off.
 Nonterminal accounting also keeps the pool alive, but cannot establish
 spare capacity and can be overridden after independent verification while the queue answers.
 In that case a recovered ID is still useful, but a stale state like `RUNNING`

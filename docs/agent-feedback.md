@@ -1,5 +1,15 @@
 # What agents found using Praxic
 
+## Third adapter review, 31 December 2026
+
+All three reviewers wrote working adapters. The DelftBlue trial passed
+all six parts with CPU, A100 and V100 jobs. Praxic left a renamed job
+alone and its worker stopped through the study folder. The implementation
+agent reproduced a pool that stayed open after that worker signed off,
+a live job missed on a second check, two ways to forget a conflicting
+name and an addition that skipped an unread warning. Local stand-ins now
+cover those cases and cancellation with an unwritable marker.
+
 ## Second adapter review, 31 December 2026
 
 Three reviewers each wrote a working adapter from the example alone.

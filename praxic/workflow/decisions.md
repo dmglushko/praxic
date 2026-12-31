@@ -63,8 +63,12 @@ The same number can identify an unrelated job. Accept an accounting
 record for cancellation, recovery or release only if every allocation
 name for that number matches the saved request exactly. Ignoring names
 outside Praxic let a stand-in cancel another job and release unfinished
-work. Shortened and edited names need a manual check. Revisit if Slurm
-supplies a stable identifier that survives renaming.
+work. Keep a conflict across outages until the name matches again.
+Without that memory a second cancellation could reach the other job.
+Keep cancellation by receipt during outages for undisputed tickets.
+A worker's own exit remains valid after a rename. A live queue entry
+under our number still vetoes manual confirmation on every poll.
+Revisit if Slurm supplies a stable identifier that survives renaming.
 
 ## R34. Pin the worker and its batch format (2026-12-27)
 

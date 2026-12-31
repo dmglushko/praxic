@@ -206,7 +206,9 @@ def submit(adapter, ref, batch, slots, known, state):
             announce(batch, known)
             selected = machines.requests(batch, known)
             queue = machines.poll(ref, selected)
-            others = other_tickets(state.active(), ref, pool)
+            records = state.active()
+            state.remember_disputes(batch, records[pool], queue)
+            others = other_tickets(records, ref, pool)
             safe = {ticket: name for name, ticket in selected.items()
                     if ticket not in others and not queue.conflicts(name, ticket)
                     and (queue.cancel_by_receipt or ticket in queue.live)}

@@ -182,12 +182,13 @@ class Scheduler(machines.Queue):
             listed = _call("squeue", "--me", "--noheader", "--format=%i %T %j", timeout=timeout)
         except (Error, OSError) as exc:
             self.error, listed = str(exc), ""
-        expected = {job: name for name, job in requests.items() if job}
-        missing = set(expected)
+        self.expected = {job: name for name, job in requests.items() if job}
+        self.labels = {}
+        missing = set(self.expected)
         for line in listed.splitlines():
             if not line.strip():
                 continue
-            fields = line.split(None, 2)
+            fields = line.rstrip().split(None, 2)
             # Array elements and heterogeneous components belong to
             # their parent job. Preserve the full ID for scancel.
             parent = re.split(r"[_+]", fields[0], maxsplit=1)[0]
@@ -197,54 +198,67 @@ class Scheduler(machines.Queue):
             job, state, *name = fields
             missing.discard(parent)
             if name:
-                self._matches(parent, expected.get(parent), {name[0]})
+                self.names.setdefault(name[0], set()).add(parent)
+                self._observe({parent: {name[0]}})
             if state not in ENDED:
                 self.live.setdefault(parent, {})[job] = state
             elif job == parent:
                 self.outcomes[parent] = state
         if missing:
             labels, states = _sacct("-j", ",".join(sorted(missing)), timeout=timeout)
-            for job in missing & labels.keys():
-                if not self._matches(job, expected[job], labels[job]) or job not in states:
-                    continue
+            self._observe(labels)
+            for job in missing & states.keys():
                 target = self.outcomes if states[job].partition(" ")[0] in ENDED else self.accounting
                 target[job] = states[job]
 
-    def _matches(self, job, name, labels):
-        """A renamed or shortened job is indistinguishable from a reused number."""
+    def _observe(self, labels):
+        """A lookup for one lost reply can also contradict an earlier receipt."""
+        for job, names in labels.items():
+            self.labels.setdefault(job, set()).update(names)
+            if job in self.expected:
+                self._identify(job, self.expected[job])
+
+    def _identify(self, job, name):
+        labels = self.labels[job]
         for label in labels:
             self.names.setdefault(label, set()).add(job)
-        if name and (others := labels - {name}):
+        if others := labels - {name}:
             self.disputes[name] = (
-                f"conflicting ownership of job {job}. Slurm now shows another job under that number "
-                f"({', '.join(map(repr, sorted(others)))}, expected {name!r}). "
-                "If renamed, verify ownership before using scancel directly")
-            return False
-        return True
+                f"conflicting ownership of job {job}. Slurm now calls job {job} {min(others)!r}, not {name!r}. "
+                "Its number was reused for another job or someone renamed it. "
+                "Verify ownership before using scancel directly")
 
     def active_jobs(self, batch):
         # While the queue is unavailable, even a possible match vetoes confirmation.
         prefix, date = machines.job_name(batch, 0), batch.name[:8]
-        _, states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}",
-                           name=lambda label: label == prefix or label.startswith(prefix + "-"))
-        return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED}
+        labels, states = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}")
+        self._observe(labels)
+        return {job: state for job, state in states.items() if state.partition(" ")[0] not in ENDED
+                and (job in self.expected or any(n == prefix or n.startswith(prefix + "-") for n in labels[job]))}
 
     def recover(self, batch, name, *, confirm):
         """Recover exactly one interrupted submission, never guess an ID from its position."""
         matches = self.names.get(name)
         if matches:
-            return super().recover(batch, name, confirm=confirm)
+            job = super().recover(batch, name, confirm=confirm)
+            if job:
+                self.expected[job] = name
+                self._identify(job, name)
+            return job
         date = batch.name[:8]
         labels, found = _sacct("-S", f"{date[:4]}-{date[4:6]}-{date[6:]}", name=name.__eq__)
+        self._observe(labels)
         if confirm and self.live.keys() & found.keys():
             raise Error(f"Batch {batch.name} still has active jobs matching {name}")
         if len(found) == 1:
             job, state = next(iter(found.items()))
-            if not self._matches(job, name, labels[job]) or self.conflicts(name, job):
+            self._identify(job, name)
+            if self.conflicts(name, job):
                 return None
             if state.partition(" ")[0] in ENDED:
                 self.outcomes[job] = state
             elif not confirm:
                 return None
             # Explicit confirmation can override stale accounting. Only the ID was recovered.
+            self.expected[job] = name
             return job

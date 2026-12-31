@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from ..graph.records import VERSION
 from ..store import Error
+from . import machines
 
 
 class Batch(NamedTuple):
@@ -29,7 +30,7 @@ class Record(NamedTuple):
     submitter: dict | None = None  # the process that submits, until it is done
     jobs: list | None = None  # IDs in the order of the slots, None if nobody knows them
     request: dict | None = None  # the request that got no clean reply
-    outcomes: dict = {}  # {slot: final job state}, because schedulers forget old jobs
+    outcomes: dict = {}  # slot -> final job state, plus "disputes" for receipts whose names changed
     machine: dict | None = None
     batches: dict = {}
 
@@ -131,6 +132,28 @@ class State:
     def update(self, pool, **fields):
         self._run(f"UPDATE pool SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?",
                   *map(_dump, fields.values()), pool)
+
+    def remember_disputes(self, batch, record, queue):
+        """Keep disputed receipts across outages until the allocation itself matches again."""
+        saved = record.outcomes
+        previous = saved.get("disputes", {})
+        if not previous and not queue.disputes:
+            return saved
+        current = {}
+        for name, job in machines.requests(batch, record.jobs or ()).items():
+            seen = job in queue.live or job in queue.accounting or job in queue.outcomes
+            if name in previous and not (seen and queue.names.get(name) == {job}):
+                queue.disputes.setdefault(name, previous[name])
+            if name in queue.disputes:
+                current[name] = queue.disputes[name]
+        if current != previous:
+            saved = dict(saved)
+            if current:
+                saved["disputes"] = current
+            else:
+                del saved["disputes"]
+            self.update(batch.name, outcomes=saved)
+        return saved
 
     def report(self, batch):
         """What earlier polls of a batch imported."""

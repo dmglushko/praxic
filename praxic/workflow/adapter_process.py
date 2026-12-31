@@ -5,6 +5,8 @@ import os
 import signal
 import subprocess
 import sys
+import traceback
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
 
@@ -30,7 +32,8 @@ class Client:
             try:
                 reply, _ = process.communicate(payload, timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
                 raise Error(f"Machine {self.ref['name']} {method} timed out after {timeout} seconds") from None
         if process.returncode or not reply:
             raise Error(f"Machine {self.ref['name']} {method} exited without a reply")
@@ -117,8 +120,9 @@ def main():
         except machines.UnconfirmedReply as exc:
             response = json.dumps({"unconfirmed": [exc.message, exc.stdout, exc.program]})
         except BaseException as exc:
-            response = json.dumps({"error": f"{type(exc).__name__}: {exc}" if isinstance(exc, SystemExit)
-                                   else str(exc) or type(exc).__name__})
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            where = exc if isinstance(exc, SyntaxError) else frame
+            response = json.dumps({"error": f"{where.filename}:{where.lineno}: {type(exc).__name__}: {exc}"})
         reply.write(response)
 
 

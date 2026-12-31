@@ -332,19 +332,22 @@ or recent worker heartbeat takes precedence. After killing a worker,
 allow a minute for recent signs of life to expire.
 
 If a worker vanishes and only the machine reports an end, collection warns
-which job it relied on. An automatic collection before a retry also names
-the operations at risk. Check that the job really stopped before retrying.
+which job it relied on. If you have not seen that warning, `run`, `submit`
+and `add` stop before retrying unfinished work and name the operations
+at risk. Check that the job really stopped before retrying.
 A wrong report could let old work overlap a retry. Check every job and
 worker before using `collect POOL --confirm-ended`. Never rerun a launch
 script to recover a job.
 
-`cancel POOL` marks the pool first, even if polling fails. If workers have
-already stopped by the time the poll finishes, you get a warning to collect.
+`cancel POOL` first asks workers to stop through the study folder. If
+writing the note fails, Praxic still tries to stop identified jobs through
+the machine. If workers have already stopped, you get a warning to collect.
 If the machine cannot be reached, check and stop its jobs directly. Slurm
 can reuse a job number. If the queue or accounting shows a different name,
-Praxic reports both names and keeps the work reserved. Even a name you
-shortened or changed needs a manual check. Verify the owner and request
-before using `scancel`.
+Praxic leaves that job alone, even during a later queue outage. A verified
+worker exit can still finish the slot. Until then, check both names and
+the owner before using `scancel`. A live job under that number blocks
+`--confirm-ended` even if you changed its name.
 When a machine fails, `collect` without a name collects the other readable
 pools before reporting the error. For GPU comparisons, both preview and
 submission warn on reuse across machine names.

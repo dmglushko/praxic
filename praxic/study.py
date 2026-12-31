@@ -1004,6 +1004,8 @@ class Study(Graph):
             if not names:
                 return {**report, "state": "current"}
             engine.check_fit(tasks, capacity)
+        # Acknowledging a warning must survive the exception that stops this addition.
+        self.batches.check_retries(set(names))
         number = parts.next_slot
         folder = engine.addition(root, number)
         self.batches.stage(folder)

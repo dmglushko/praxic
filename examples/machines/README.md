@@ -34,9 +34,11 @@ reserves the machine against other users or enforces a memory limit.
 
 Put `NAME.py` in `~/.config/praxic/machines` or the absolute directory
 `PRAXIC_MACHINES`. Choose it with `study.submit("result", machine="NAME")`
-or `praxic submit result --machine NAME`. The built-in name `slurm` is
-reserved. To use node memory and require exclusive Slurm jobs, the whole
-file can be this small.
+or `praxic submit result --machine NAME`. Start the file name with a letter
+or digit and use ASCII letters, digits, underscores and hyphens. The
+built-in name `slurm` is reserved. Praxic calls `Adapter()` without
+arguments, so name the class `Adapter`. To use node memory and require
+exclusive Slurm jobs, the whole file can be this small.
 
 ```python
 from praxic.workflow.slurm import Slurm
@@ -69,6 +71,10 @@ call, including import time. These limits can be too short for a real site.
 `command(name, script, size, **options)` runs during preview and planning.
 The request name is a string and `script` is a `pathlib.Path`. Use
 `str(script)` in a request. This method must have no side effects.
+The first request name has 29 characters, for example
+`praxic-20261230-090000-abc123`. Later names append `-2`, `-3` and so on.
+If the service limits name length, reject names that will be shortened
+or keep an exact mapping in shared storage. Preview uses a shorter name.
 Return an argument list. By default
 `submit(command)` runs it once and expects success and a single ticket on
 stdout. For a service with an API you can return a JSON object and implement
@@ -88,8 +94,9 @@ stdout. For a service with an API you can return a JSON object and implement
 - Arrange one start of the supplied executable script on the shared
   filesystem. Preserve its exact request name and disable automatic restarts.
   Praxic sets `PYTHONPATH` and `PRAXIC_MACHINES`, and captures worker output
-  in `logs/worker-NAME`. If the directory is still invisible at startup,
-  output stays with the scheduler. Arrange service access from worker nodes too.
+  in `logs/worker-NAME`. Set the scheduler output location in `command`.
+  The Slurm adapter uses `script.parent / "logs/slurm-%j"`. This includes
+  startup output if the directory is still invisible to the worker.
   Supply only the allocated devices in `CUDA_VISIBLE_DEVICES`. Outside Slurm,
   set `PRAXIC_JOB_PARTITION` to the actual partition when known. A requested
   partition might differ from where the worker ran.
@@ -99,10 +106,29 @@ stdout. For a service with an API you can return a JSON object and implement
   For every uncertain reply, including a timeout, raise another exception.
   Never retry a submission in the adapter.
 
+For example, a service can reject a request before accepting any work.
+Keep that case separate from a missing reply.
+
+```python
+def submit(self, request):
+    reply = service.start(request)
+    if reply.refused:
+        raise Rejected(reply.reason)
+    return reply.ticket
+
+def hint(self, request):
+    return f"Look up {request['name']} in the service log before retrying"
+```
+
+The optional `hint` supplies advice after a submission error. It receives
+the saved name, slot, cores, memory and reason, with stdout if available.
+
 ### Poll and cancel
 
 `poll(requests, *, timeout)` returns a `Queue`. Each exact request name maps
-to its ticket, or `None` if Praxic lost the reply. Report all matches with
+to its ticket, or `None` if Praxic lost the reply. Waiting workers also call
+`poll`, so make the adapter and service available from worker nodes.
+Report all matches with
 `queue.active(name, ticket, state)` or `queue.ended(name, ticket, state)`.
 Omit unknowns, raise on failed queries, respect the timeout and change
 nothing. Never infer an end from absence. An end means the job and all its

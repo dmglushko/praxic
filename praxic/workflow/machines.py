@@ -126,6 +126,26 @@ class Queue:
         """Extra check during explicit confirmation if this poll failed."""
         return self.accounting
 
+    def refuse_live(self, batch, selected):
+        """Check every poll during confirmation, even when ownership is in doubt."""
+        if self.blocked:
+            raise Error(self.blocked)
+        expected = {job: name for name, job in selected.items() if job}
+        prefix = job_name(batch, 0)
+        named = {job for name, jobs in self.names.items()
+                 if name == prefix or name.startswith(prefix + "-") for job in jobs}
+        live = self.live.keys() & (named | expected.keys())
+        if self.error:
+            live |= self.accounting.keys()
+        if live:
+            details = []
+            for job in sorted(live):
+                other = sorted(name for name, jobs in self.names.items() if job in jobs and name != expected.get(job))
+                details.append(f"{job} (now called {other[0]!r})" if job in expected and other else job)
+            raise Error(f"Pool {batch.name} still has active jobs: {', '.join(details)}")
+        if self.live.keys() - set().union(*self.names.values()):
+            raise Error(f"Cannot rule out active jobs for pool {batch.name}. Check the queue for job names")
+
 
 def job_name(batch, slot):
     return f"praxic-{batch.name}" + (f"-{slot + 1}" if slot else "")
@@ -134,7 +154,7 @@ def job_name(batch, slot):
 def requests(batch, ids, pending=None):
     known = {job_name(batch, i): job for i, job in enumerate(ids)}
     if pending:
-        known[pending] = None
+        known.setdefault(pending, None)
     return known
 
 
@@ -199,8 +219,6 @@ def poll(ref, selected, *, timeout=60, recover=None, check=None):
     except Exception as exc:
         queue = Queue()
         queue.error = f"Cannot check {ref['name']} jobs: {exc}"
-    if queue.blocked:
-        raise Error(queue.blocked)
     return queue
 
 

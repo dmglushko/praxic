@@ -122,6 +122,97 @@ class Polling(SlurmCase):
         self.script("squeue", "echo 11+1 RUNNING")
         self.assertTrue(self.study.collect(batch)[batch]["running"])
 
+    def test_confirmation_checks_for_a_renamed_live_job_on_the_last_poll(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", f"mkdir {self.home}/once 2>/dev/null || echo '52 RUNNING other'")
+        pool = self.study.submit()["pool"]
+        with self.assertRaisesRegex(Error, "still has active jobs.*52"):
+            self.study.collect(pool, confirm_ended=True)
+        self.assertIn(pool, self.study.status()["running"])
+
+    def test_confirmation_checks_known_numbers_in_the_fallback_accounting_search(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", f"mkdir {self.home}/once 2>/dev/null || exit 1")
+        self.script("sacct", 'if [ "$3" = -S ]; then echo "52|office|RUNNING"; fi')
+        pool = self.study.submit()["pool"]
+        with self.assertRaisesRegex(Error, "still has active jobs: 52 .*office"):
+            self.study.collect(pool, confirm_ended=True)
+        self.assertIn(pool, self.study.status()["running"])
+
+    def test_a_recovery_lookup_can_disprove_an_earlier_receipt(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", f"mkdir {self.home}/once 2>/dev/null || exit 1; echo 52")
+        self.script("squeue", "")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        with self.assertRaisesRegex(Error, "uncertain"):
+            self.study.submit(jobs=2)
+        pool, = self.study.status()["running"]
+        self.script("sacct", f"""case "$3" in
+    -j) echo '52|praxic-{pool}|RUNNING' ;;
+    -S) echo '52|other|RUNNING' ;;
+esac""")
+        report = self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        self.assertIn("other", str(report["warnings"]))
+
+    def test_a_known_name_conflict_survives_queue_and_accounting_outages(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo '52 RUNNING other'")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        self.script("squeue", "exit 1")
+        for reply in ("exit 1", f"echo '52_1|praxic-{pool}|COMPLETED'"):
+            self.script("sacct", reply)
+            with self.assertRaisesRegex(Error, "other"):
+                self.study.cancel(pool)
+            self.assertFalse((self.home / "stopped").exists())
+        self.script("squeue", f"echo '52 RUNNING praxic-{pool}   '")
+        self.study.cancel(pool)
+        self.assertEqual((self.home / "stopped").read_text(), "52\n")
+
+    def test_a_worker_can_sign_off_after_its_job_was_renamed(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo '52 RUNNING other'")
+        self.script("scancel", f'touch {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        engine.work(self.study.batches.path(pool), slot=0, cores=1)
+        cancelled = self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        report = self.study.collect(pool)[pool]
+        self.assertFalse(report["running"])
+        self.assertTrue(report["succeeded"])
+        self.assertNotIn("job_outcomes", report)
+        self.assertNotIn("No stop request", str(cancelled))
+        self.assertEqual(self.study.read("o0"), b"ok\n")
+
+    def test_cancellation_reaches_slurm_even_if_writing_the_stop_note_fails(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo 52 RUNNING")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit()["pool"]
+        with mock.patch.object(engine, "cancel", side_effect=OSError("read-only")):
+            report = self.study.cancel(pool)
+        self.assertEqual((self.home / "stopped").read_text(), "52\n")
+        self.assertIn("read-only", str(report["warnings"]))
+
+    def test_failure_to_close_one_slot_cannot_prevent_stopping_another(self):
+        self.commands("echo ok > {o}", 1)
+        self.script("sbatch", f"echo call >> {self.home}/calls; wc -l < {self.home}/calls")
+        self.script("squeue", "echo 1 FAILED; echo 2 RUNNING")
+        self.script("scancel", f'echo "$@" > {self.home}/stopped')
+        pool = self.study.submit(jobs=2)["pool"]
+        with mock.patch.object(engine, "prevent_start", side_effect=OSError("disk full")):
+            report = self.study.cancel(pool)
+        self.assertIn("disk full", str(report["warnings"]))
+        self.assertEqual((self.home / "stopped").read_text(), "2\n")
+
     def test_foreign_accounting_cannot_cancel_or_release_a_job(self):
         self.commands("echo ok > {o}", 1)
         self.script("sbatch", "echo 48")
@@ -159,6 +250,9 @@ class Polling(SlurmCase):
         s = self.study
         pool = s.submit()["pool"]
         engine.work(s.batches.path(pool), slot=0, cores=1)
+        # A published result alone cannot settle the slot. Hide the worker sign-off.
+        worker, = (s.batches.path(pool) / "workers").iterdir()
+        worker.unlink()
         for state in ("RUNNING", "COMPLETED"):
             with self.subTest(state=state):
                 self.script("sacct", f"echo '48|office|{state}'")

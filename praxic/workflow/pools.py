@@ -214,8 +214,11 @@ class Pool:
             marker = self.batch / f"started-{slot}"
             if recording:
                 # Even add and cancel save outcomes that later readers rely on.
-                if engine.prevent_start(self.batch, slot):
-                    return None
+                try:
+                    if engine.prevent_start(self.batch, slot):
+                        return None
+                except OSError as exc:
+                    return f"cannot prevent a late worker start ({exc})"
                 if not marker.is_dir():
                     return "cannot verify who claimed the worker slot"
                 if engine._fresh(marker):
@@ -232,6 +235,8 @@ class Pool:
         return list(self.exit_warnings.values())
 
     def resolve(self, scheduler=None, *, recording=False, collecting=False):
+        if scheduler and self.confirmed:
+            scheduler.refuse_live(self.batch, self.requests)
         if scheduler and scheduler.error:
             self.problem = self.unchecked = scheduler.error
         if recording and scheduler and self.pending and not self.problem and not self.elsewhere:
@@ -242,7 +247,7 @@ class Pool:
                 self.changes["jobs"] = self.ids
                 self.pending = None
         self.slots = []
-        remembered = {}
+        remembered = {"disputes": self.saved["disputes"]} if "disputes" in self.saved else {}
         count = len(self.sizes) or 1
         if self.owner:
             ended = (self.batch / "ended").exists()
@@ -255,7 +260,8 @@ class Pool:
             else:
                 queued, terminal, unknown = None, "launcher ended" if ended else None, None
             processes = self._processes(i, collecting)
-            if not self.known and (processes["left"] or processes["gone"]):
+            disputed = scheduler and machines.job_name(self.batch, i) in scheduler.disputes
+            if (not self.known or disputed) and (processes["left"] or processes["gone"]):
                 unknown = None  # a slot starts once, and this worker is done
             if i in self.prevented:
                 # A live allocation cannot run the worker after losing the start race.
@@ -340,7 +346,8 @@ def poll(pools, state, *, collecting=False, independent=False):
     for group in groups.values():
         selected = {name: job for pool in group for name, job in pool.requests.items()}
         recover = {p.pending: (str(p.batch), p.confirmed) for p in group if p.pending and not p.elsewhere}
-        queue = machines.poll(group[0].machine, selected, recover=recover)
+        check = group[0].batch if group[0].confirmed else None  # Confirmation always names one pool.
+        queue = machines.poll(group[0].machine, selected, recover=recover, check=check)
         queues.update(dict.fromkeys(group, queue))
     records = state.active()
     for pool in pools:
@@ -351,7 +358,10 @@ def poll(pools, state, *, collecting=False, independent=False):
                 records = state.active()
             if pool.machine:
                 pool.other_tickets = submission.other_tickets(records, pool.machine, pool.batch.name)
-            pool.resolve(queues.get(pool), recording=True, collecting=collecting)
+            queue = queues.get(pool)
+            if queue:
+                pool.saved = state.remember_disputes(pool.batch, records[pool.batch.name], queue)
+            pool.resolve(queue, recording=True, collecting=collecting)
             if pool.changes:
                 state.update(pool.batch.name, **pool.changes)
                 records[pool.batch.name] = records[pool.batch.name]._replace(**pool.changes)

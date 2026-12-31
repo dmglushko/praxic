@@ -132,9 +132,9 @@ limits on CPUs, memory and concurrent jobs per user.
   submitting host. The worker stop marker alone cannot stop a job waiting
   in the queue.
 - **Renamed or shortened Slurm jobs** look like a different job under
-  the same number. Praxic keeps the reservation. Verify the owner and
-  submission details before stopping the job directly. Confirm the end
-  only after checking that every worker has stopped.
+  the same number. A worker can still sign off. Otherwise verify the
+  owner and submission details before stopping the job directly. Confirm
+  the end only after checking that every worker has stopped.
 - **A spare worker may repeat a command** if shared storage temporarily
   hides a finished result. Make commands safe to repeat. Use a single
   worker if a second execution is costly.

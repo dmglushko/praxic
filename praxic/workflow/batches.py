@@ -385,32 +385,41 @@ class Batches:
             damage = f"Cannot read the manifest ({exc})"
         else:
             damage = None
-        if batch.exists():
+        marker_error = None
+        try:
             engine.cancel(batch)  # Tell workers before relying on any adapter call.
+        except OSError as exc:
+            marker_error = f"Could not ask workers to stop through the study folder ({exc})"
+        marker = marker_error or "Cancellation marked for the workers in the study folder"
         view = Pool(batch, manifest, record=record)
         try:
             poll([view], self.state)
-        except Error:
-            pass  # Stop what we know about. The report says what is unclear.
+        except (Error, OSError) as exc:
+            if not hasattr(view, "slots"):
+                raise Error(f"{marker}. Cannot check jobs for {name}: {exc}") from None
+            if not view.problem:
+                damage = damage or f"Could not update the pool during cancellation ({exc})"
         # A worker may already have seen the marker and exited while we polled.
         if view.submitting:
-            raise Error(f"Cancellation marked. Submission in progress, retry praxic cancel {name} after the reply")
+            raise Error(f"{marker}. Submission in progress, retry praxic cancel {name} after the reply")
         # Multiple live matches for an uncertain name veto confirmation but do
         # not tell us which jobs we own. Only stop identified jobs.
         if view.unchecked and not view.cancellable:
-            raise Error(f"Cancellation marked for the workers, but {view.unchecked}. Retry praxic cancel {name}")
+            raise Error(f"{marker}. {view.unchecked}. Retry praxic cancel {name}")
         jobs = dict(sorted(view.cancellable.items()))
         if jobs:
             try:
                 machines.cancel(view.machine, jobs)
             except Error as exc:
-                raise Error(f"Cancellation marked for the workers, but {exc}. Retry praxic cancel {name}") from None
+                raise Error(f"{marker}. {exc}. Retry praxic cancel {name}") from None
+        elif marker_error and view.running:
+            raise Error(f"{marker_error}. Check the jobs directly. Retry praxic cancel {name}")
         report = {"cancelled": name}
         ended = None if view.running else f"Pool {name} has ended. Run praxic collect {name}"
         unsent = None
-        if not jobs and view.machine:
-            unsent = "No stop request reached the machine. Check the jobs directly."
-        notices = damage, ended, unsent, view.unknown, *view.doubts, self._unread_warning({name})
+        if not jobs and view.machine and view.running:
+            unsent = "Asked workers to stop through the study folder. Check queued jobs directly."
+        notices = damage, marker_error, ended, unsent, view.unknown, *view.doubts, self._unread_warning({name})
         if warnings := [w for w in notices if w]:
             report["warnings"] = warnings
         return report
@@ -466,6 +475,17 @@ class Batches:
             batches = {b: parts for b, parts in batches.items()
                        if any(operations.intersection(m["order"]) for m in parts.values())}
         reports = {**unread, **self._collect(bring_in, batches, automatic=True)}
+        self.check_retries(operations, reports)
+        warnings = [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
+        warnings.extend(self._issues.values())
+        if operations is not None and (warning := self._unread_warning(set())):
+            warnings.append(warning)
+        return warnings
+
+    def check_retries(self, operations, reports=None):
+        """Stop once for an earlier problem with work this call would repeat."""
+        if reports is None:
+            reports = self._unread()
         problems = {}
         for name, report in reports.items():
             pending = self._outstanding(name, report)
@@ -477,11 +497,6 @@ class Batches:
             for name, keys in problems.items():
                 self.deliver(name, keys)
             raise Error(". ".join([*notices, "No new work started"]))
-        warnings = [f"Batch {name}: {warning}" for name, r in reports.items() for warning in r.get("warnings", [])]
-        warnings.extend(self._issues.values())
-        if operations is not None and (warning := self._unread_warning(set())):
-            warnings.append(warning)
-        return warnings
 
     def _unread_warning(self, selected):
         pending = [name for name in self.unreported() if name not in selected]
@@ -585,19 +600,10 @@ class Batches:
         record = self.state.active()[pool.name]
         if submitting(record):
             raise Error(f"Another process is still submitting {pool.name}. Retry afterwards")
-        ids = set(record.jobs or ())
         selected = machines.requests(pool, record.jobs or (), (record.request or {}).get("name"))
         queue = machines.poll(record.machine, selected, check=pool) if record.machine else machines.Queue()
-        prefix = machines.job_name(pool, 0)
-        named = {job for name, jobs in queue.names.items()
-                 if name == prefix or name.startswith(prefix + "-") for job in jobs}
-        live = queue.live.keys() & (named | ids)
-        if queue.error:
-            live |= queue.accounting.keys()
-        if live:
-            raise Error(f"Pool {pool.name} still has active jobs: {', '.join(sorted(live))}")
-        if queue.live.keys() - set().union(*queue.names.values()):
-            raise Error(f"Cannot rule out active jobs for pool {pool.name}. Check the queue for job names")
+        self.state.remember_disputes(pool, record, queue)
+        queue.refuse_live(pool, selected)
         if record.owner and engine._alive_here(record.owner):
             raise Error(f"Pool {pool.name} still has active work. The run with PID {record.owner['pid']} on "
                         f"{record.owner['host']} is still active. Stop it or retry later")

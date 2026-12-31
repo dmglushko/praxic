@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from praxic import Error, open_study, text
 from praxic.graph.records import VERSION
-from praxic.workflow import engine
+from praxic.workflow import adapter_process, engine
 from tests.workflow.helpers import SOURCE, SlurmCase
 
 EXAMPLES = SOURCE / "examples" / "machines"
@@ -143,7 +143,7 @@ class Adapters(SlurmCase):
         with open_study(self.root) as client:
             report = self.wait_for(lambda: self._ended(client, batch.name))
             self.assertTrue(report["succeeded"])
-            self.assertEqual(report["submission_error"], "lost reply")
+            self.assertRegex(report["submission_error"], r"bench\.py:\d+: TimeoutError: lost reply$")
             self.assertEqual(report["job_ids"], [(self.receipts / f"praxic-{batch.name}").read_text()])
             self.assertEqual(client.read("o0"), b"result-0\n")
             self.assertFalse(client.submit("o0", machine="bench")["jobs"])
@@ -197,6 +197,45 @@ class Adapters(SlurmCase):
         self.assertFalse(report["running"])
         self.assertIn("no verified worker exit", str(report["warnings"]))
         self.assertEqual(report, s.collect(pool)[pool])
+
+    def test_add_delivers_an_unread_exit_warning_only_for_new_operations(self):
+        s = self.study
+        self.script("sbatch", "echo 52")
+        self.script("squeue", "echo 52 RUNNING")
+        destination = s.submit("o1")["pool"]
+        pool = s.submit("o0", machine="delayed")["pool"]
+        batch = s.batches.path(pool)
+        (batch / "started-0").mkdir()
+        beat = batch / "workers" / "remote"
+        engine.save(beat, dict(id="remote", host="elsewhere", slot=0, beat=3))
+        os.utime(beat, (0, 0))
+        self.listing.write_text(f"praxic-{pool} 11 down")
+        with patch.object(s.batches, "defer", True):
+            s.collect(pool)
+        self.assertEqual(s.add(destination, "o1")["state"], "already queued")
+        self.assertEqual(s.batches.unreported(), [pool])
+        with self.assertRaisesRegex(Error, "no verified worker exit.*w0.*No new work started"):
+            s.add(destination, "o0")
+        self.assertFalse(s.batches.unreported())
+        self.assertEqual(s.add(destination, "o0")["state"], "added")
+
+    def test_adapter_error_includes_the_file_line_and_exception_type(self):
+        source = DELAYED.replace("queue = Queue()", "raise ValueError('bad format')")
+        (self.installed / "bad.py").write_text(source)
+        pool = self.study.submit("o0", machine="bad")["pool"]
+        line = source[:source.index("raise ValueError")].count("\n") + 1
+        with self.assertRaises(Error) as caught:
+            self.study.collect(pool)
+        self.assertIn(f"bad.py:{line}", str(caught.exception))
+        self.assertIn("ValueError: bad format", str(caught.exception))
+
+    def test_a_process_exiting_during_timeout_cleanup_preserves_the_error(self):
+        client = adapter_process.Client(self.installed / "delayed.py", {"name": "delayed"})
+        with patch.object(subprocess, "Popen") as start, patch.object(os, "killpg", side_effect=ProcessLookupError):
+            process = start.return_value.__enter__.return_value
+            process.communicate.side_effect = subprocess.TimeoutExpired("observe", 1)
+            with self.assertRaisesRegex(Error, "delayed observe timed out"):
+                client.call("observe")
 
     def test_automatic_retry_delivers_the_doubt_before_acknowledging_the_operation(self):
         s = self.study
@@ -314,7 +353,7 @@ def save(home, jobs):
         save(home, jobs)
 ''')
         pool = self.study.submit("o0", machine="delayed")["pool"]
-        self.assertIn("No stop request reached", str(self.study.cancel(pool)["warnings"]))
+        self.assertIn("Asked workers to stop through the study folder", str(self.study.cancel(pool)["warnings"]))
         self.listing.write_text(f"praxic-{pool} 11 up")
         self.study.cancel(pool)
         self.assertEqual(json.loads((self.installed / "stopped").read_text()), {"11": f"praxic-{pool}"})
