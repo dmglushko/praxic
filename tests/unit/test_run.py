@@ -317,8 +317,10 @@ class Judging(StudyCase):
         self.study.value("seen", 1)
         for i in range(5):
             self.study.judge(f"c{i}", f"Text {i}", lean=f"{i} = {i}", reasoning="r", evidence="seen", who="Ada")
+        evidence = [f"c{i}" for i in range(5)]
+        self.study.judge("all", "Together", reasoning="r", evidence=evidence, who="Ada")
         with mock.patch.object(type(self.study), "contents", side_effect=AssertionError):
-            self.assertTrue(self.study.check(*(f"c{i}" for i in range(5)))["current"])
+            self.assertTrue(self.study.check("all")["current"])
 
     def test_judging_other_words_is_a_new_judgment(self):
         self.study.run()
@@ -515,6 +517,18 @@ class JudgingTogether(StudyCase):
                     self.assertNotEqual(s.read("c.reasoning"), b"saw it")
                     act()
                     self.assertEqual((s.show("c")["run"]["who"], self.state("c")), ("Alice", "current"))
+
+    def test_moving_words_in_evidence_during_signing_is_a_change(self):
+        s = self.study
+        s.claim("source", "One\nTwo", lean="True")
+        s.judge("c", "Conclusion", reasoning="Read it", evidence="source", who="Ada")
+        for act in (lambda: s.confirm("c", who="Bob"),
+                    lambda: s.judge("c", reasoning="Read again", evidence="source", who="Bob")):
+            s.claim("source", "One\nTwo", lean="True")
+            with (self.meanwhile(lambda: self.other.claim("source", "One", lean="Two\nTrue")),
+                  self.assertRaisesRegex(Error, "Look at it again")):
+                act()
+            self.assertEqual(s.show("c")["run"]["who"], "Ada")
 
     def test_a_file_that_changes_while_it_is_saved_was_not_seen(self):
         s, keep = self.study, Study._keep

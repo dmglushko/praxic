@@ -369,12 +369,16 @@ for others, pass `--proves THEOREM=CLAIM` to `praxic prove`. Use
 `--import MODULE` on `praxic export` when `Praxic.lean` needs your own
 definitions. Unproved `axiom`s appear as assumptions, `sorry` theorems are
 skipped as `unfinished`, and `meaning:CLAIM` remains an explicit assumption for
-whether the Lean statement matches the prose. It quotes both, and what each exported
-claim in the theorem stands for. A proof is `out of
-date` once the claim says something else, and a judgment of `meaning:CLAIM` needs
-review once `prove` finds that either statement changed. Export numbers instead of typing
-them by hand so their origin stays tracked. Exporting `convergence:/error`
-records which data and field to keep using on later checks.
+whether the Lean statement matches the prose. It quotes both and gives the Lean
+statements of exported claims in the theorem's type, even inside definitions
+and implicit arguments. When Lean hides arguments or universe levels, Praxic
+also shows the explicit form. A proof is `out of date` once the claim says
+something else. A judgment of `meaning:CLAIM` needs review when `prove` changes
+any of these words.
+
+Export numbers instead of typing them by hand so their origin stays tracked.
+Exporting `convergence:/error` records which data and field to keep using on
+later checks.
 
 If `result:/n` is also a data name, `praxic export proof n=result:/n` uses
 that name. Use `praxic export proof n=result:/n --field n` for field `/n`
@@ -580,8 +584,9 @@ before submitting.
   another name, `collect` and `cancel` report both names. Praxic then neither cancels that
   job nor takes its state for yours, and keeps the work reserved unless the worker
   itself reported its end. The same happens if you rename a job. Praxic remembers this
-  until Slurm lists the number with only your job's name again. A cancelled
-  worker still stops by itself. Check who owns the job (`sacct -D -j NUMBER` also
+  until the queue answers successfully and Slurm lists the number with only
+  your job's name. While the queue is down, accounting may show an older job.
+  A cancelled worker still stops by itself. Check who owns the job (`sacct -D -j NUMBER` also
   lists earlier jobs with that number) before you use `scancel` or `--confirm-ended`.
 - After an interruption or ambiguous reply, look up the `unconfirmed` name
   in `squeue` and `sacct`, then retry `collect`. If no job can still run,

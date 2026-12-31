@@ -550,7 +550,8 @@ class Study(Graph):
         return text is None and row.get("content"), lean is None and row.get("lean")
 
     def _digests(self, names):
-        return {name: self.digest_of(self.data(name)) for name in names}
+        # A line can move from the text into the Lean statement without changing the combined digest.
+        return {row["name"]: (self.digest_of(row), row["lean"]) for row in map(self.data, names)}
 
     def _basis(self, claim):
         """All that a person confirms along with a claim."""
@@ -562,7 +563,7 @@ class Study(Graph):
     def _require_seen(self, claim, digests):
         """A file can still change while its copy is saved."""
         used, op = self.run_of(claim)["inputs"], self.producer(claim)
-        if any(used[port] != digests.get(name, used[port]) for port, name in op["inputs"].items()):
+        if any(name in digests and used[port] != digests[name][0] for port, name in op["inputs"].items()):
             raise _changed(claim)
 
     def confirm(self, claim, *, who=None):

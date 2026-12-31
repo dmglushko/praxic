@@ -1176,6 +1176,11 @@ class Graph:
             ports.add(edge.port)
             if edge.ignored:
                 continue
+            # For a cited Lean claim, the combined digest would require reading the text.
+            if judged and edge.port in judged.get("texts", {}):
+                source = self.records.data[edge.input]
+                if source["content"] == judged["texts"][edge.port] and source["lean"] == judged["inputs"][edge.port]:
+                    continue
             now, name = links.digest(edge.input), own.get(edge.port)
             used, old = split(run["inputs"].get(edge.port))
             if now != used:
@@ -1208,8 +1213,10 @@ class Graph:
         The digests in its inputs and outputs are of both together, in studies of every format.
         """
         row = self.records.data[claim]
+        cited = {p: r for p, r in inputs.items() if r["kind"] == "claim" and r["lean"]}
         return {"text": row["content"], "lean": row["lean"] or None,
-                "inputs": {port: one["lean"] for port, one in inputs.items() if one["kind"] == "claim" and one["lean"]}}
+                "inputs": {p: r["lean"] for p, r in cited.items()},
+                "texts": {p: r["content"] for p, r in cited.items()}}
 
     @staticmethod
     def _unclear(row, links):

@@ -69,15 +69,19 @@ and array elements keep the name while steps are not asked for, so no rule for s
 The rule is in `slurm.Scheduler`. A number counts as ours only while every name that Slurm
 gives for it is ours. After another name it stays disputed, also in later commands: it cannot end the
 job or have it cancelled, but a worker's own report that it ended still counts. The number is
-trusted again once an answer lists it with only our name. An answer without the
-number or without a name does not settle it. A renamed job looks the same, so the report
-gives both names.
+trusted again once the queue answers successfully and Slurm lists it with only
+our name. Accounting alone can show a completed job while another job runs under
+its number. An answer without the number or without a name does not settle it.
+A renamed job looks the same, so the report gives both names.
 
 At first the dispute lasted for one look. Then an outage made `cancel` stop job 48 by number,
 right after `collect` had seen that it was `office`. Within one command, the search for a lost
 number could contradict an earlier answer that had already been acted on. So all
-queries come before the first decision, and disputes are saved with the outcomes of the pool,
-which needs no new study format. A number that never had another name can still
+queries come before the first decision. Save disputes with the outcomes of every
+pool polled before reporting an error in any one of them. Otherwise the next
+`cancel` could stop a job whose other name we already saw. Keep those outcomes
+in `jobs.json` when setting a pool aside so a restored pool remembers them too.
+This needs no new study format. A number that never had another name can still
 be cancelled while nothing answers.
 
 "Is it ours?" and "is something active?" are separate questions. Whatever is active under one

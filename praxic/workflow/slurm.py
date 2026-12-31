@@ -364,8 +364,8 @@ class Scheduler:
 
     Two questions have separate answers here. Is a job ours? A number counts as ours only
     while every name that Slurm gives for it is the one we chose. After another name it stays
-    disputed, also in later commands, until Slurm gives only our name for it again. We neither
-    cancel a disputed number nor rely on its state. See ``disputes``.
+    disputed until the queue answers and Slurm gives only our name for it again.
+    We neither cancel a disputed number nor rely on its state. See ``disputes``.
 
     Is anything still active? Whatever runs under one of our numbers or names forbids
     ``--confirm-ended``, whoever it belongs to. See ``refuse_live``.
@@ -428,13 +428,14 @@ class Scheduler:
 
         Slurm uses numbers again, and users rename jobs. Both look the same. An answer
         without the number, or without a name, does not settle an earlier dispute.
+        When the queue fails, accounting may describe only our earlier job.
         """
         found = {}
         for slot, job in enumerate(ids):
             others = self.labels.get(job, set()) - {job_name(batch, slot)}
             if others:
                 found[job] = min(others)
-            elif job in before and job not in self.labels:
+            elif job in before and (self.error or job not in self.labels):
                 found[job] = before[job]
         return found
 

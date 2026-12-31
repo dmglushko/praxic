@@ -21,14 +21,18 @@ private def rows (mods : Array Name) : MetaM (Array Json) := do
         | none => match info with
           | .inductInfo v => v.ctors.toArray
           | _ => #[]
+      let typeUses := info.type.getUsedConstants
       let proved := info matches .thmInfo _
       let axs ← if proved then collectAxioms name else pure #[]
+      let explicitType ← withOptions (pp.all.set · true) (ppExpr info.type)
       result := result.push <| Json.mkObj [
         ("name", toJson name), ("module", toJson mod), ("category", toJson (category info)),
         ("hidden", toJson (name.isInternalDetail || isPrivateName name)),
         ("type", toJson (← ppExpr info.type).pretty),
+        ("explicit", toJson explicitType.pretty),
+        ("typeUses", toJson typeUses),
         ("goal", toJson info.type.consumeMData.constName?),
-        ("uses", toJson (info.type.getUsedConstants ++ body)),
+        ("uses", toJson (typeUses ++ body)),
         ("axioms", toJson axs)]
   return result
 

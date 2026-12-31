@@ -173,6 +173,60 @@ theorem goal : accurate := by unfold accurate; have := error_eq; grind
         s.lean_check("proof")
         self.assertEqual(self.state("meaning:c"), "needs review")
 
+    def test_meaning_follows_type_constants_even_when_lean_hides_them(self):
+        s = self.study
+        s.claim("c", "Impossible", lean="1 = 0")
+        s.claim("other", "Also impossible", lean="2 = 0")
+        s.lean_export("proof", {"cc": "c", "other": "other"})
+        self.write("proof/Main.lean", """import Praxic
+def Through {p : Prop} : Prop := ¬p
+def Alias := Praxic.cc
+theorem negated : ¬Praxic.cc := by unfold Praxic.cc; decide
+theorem hidden : @Through Alias := by unfold Through Alias Praxic.cc; decide
+theorem unrelated : True := by
+  have h : ¬Praxic.other := by unfold Praxic.other; decide
+  exact False.elim (h Praxic.other_holds)
+""")
+        targets = {"negated": "first", "hidden": "second", "unrelated": "third"}
+        for claim in targets.values():
+            s.claim(claim, "As stated")
+        s.lean_check("proof", proves=targets)
+        for claim in targets.values():
+            s.judge(f"meaning:{claim}", reasoning="Read both", evidence="error", who="Ada")
+        s.claim("c", "Impossible", lean="3 = 0")
+        s.claim("other", "Also impossible", lean="4 = 0")
+        s.lean_check("proof")
+        for claim in ("first", "second"):
+            with self.subTest(claim=claim):
+                meaning = f"meaning:{claim}"
+                self.assertEqual((self.state(meaning), self.state(claim)), ("needs review", "waiting"))
+                self.assertIn("Praxic.cc stands for 3 = 0", s.show(meaning)["contents"])
+        self.assertEqual(self.state("meaning:third"), "current")
+
+    def test_hidden_arguments_change_what_a_theorem_or_axiom_says(self):
+        s = self.study
+        claims = ("meaning:fine", "a", "u", "instanceArg", "levelArg")
+        for n in (1, 2):
+            self.write("proof/Main.lean", f"""def Through {{n : Nat}} : Prop := n > 0
+axiom a : @Through {n}
+theorem t : @Through {n} := a
+theorem u : @Through {n} := a
+class Choice where value : Nat
+def one : Choice := ⟨1⟩
+def two : Choice := ⟨2⟩
+def Positive [c : Choice] : Prop := c.value > 0
+theorem instanceArg : @Positive {"one" if n == 1 else "two"} := by unfold Positive; decide
+def InUniverse.{{u}} : Prop := Nonempty (Type u)
+theorem levelArg : InUniverse.{{{n}}} := ⟨PUnit⟩
+""")
+            s.lean_check("proof", proves={"t": "fine"})
+            if n == 1:
+                for claim in claims:
+                    s.judge(f"used-{claim}", "I agree", reasoning="Read it", evidence=claim, who="Ada")
+        for claim in claims:
+            with self.subTest(claim=claim):
+                self.assertEqual(self.state(f"used-{claim}"), "needs review")
+
     def test_a_proof_notices_words_that_move_between_text_and_lean(self):
         s = self.study
         s.claim("c", "One\n1 = 1", lean="∧ True")

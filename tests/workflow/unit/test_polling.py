@@ -158,6 +158,9 @@ class Polling(SlurmCase):
             self.study.collect(pool, confirm_ended=True)
         self.script("sacct", f"echo '48|praxic-{pool}|RUNNING'")
         self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+        self.script("squeue", "")
+        self.study.cancel(pool)
         self.assertEqual((self.home / "stopped").read_text(), "48\n")
 
     def test_a_queued_job_with_another_name_is_left_alone(self):
@@ -211,12 +214,59 @@ class Polling(SlurmCase):
         self.silent()
         s.cancel(pool)
         self.assertFalse(stopped.exists())
-        self.script("sacct", f"echo '48|praxic-{pool}|RUNNING'")
-        with self.assertRaises(Error):
-            s.collect(pool)
-        self.silent()
+        for state in ("COMPLETED", "TIMEOUT", "RUNNING"):
+            with self.subTest(state=state):
+                self.script("sacct", f"echo '48|praxic-{pool}|{state}'")
+                with self.assertRaisesRegex(Error, "office"):
+                    s.collect(pool)
+                s.cancel(pool)
+                self.silent()
+                s.cancel(pool)
+                self.assertFalse(stopped.exists())
+        self.script("squeue", f"echo 48 RUNNING praxic-{pool}")
         s.cancel(pool)
         self.assertEqual(stopped.read_text(), "48\n")
+
+    def test_a_failed_poll_remembers_disputes_for_every_pool(self):
+        self.commands("echo ok > {o}", 2)
+        self.script("scancel", f'echo "$@" >> {self.home}/stopped')
+        self.script("squeue", "")
+        pools = []
+        for i in range(2):
+            self.script("sbatch", f"echo {852 + i}")
+            pools.append(self.study.submit(f"o{i}")["pool"])
+        for queue, accounting in (
+                ("exit 1", "echo '852|office|COMPLETED'; echo '853|other|TIMEOUT'"),
+                ("echo 852_1 RUNNING office; echo bad; echo 853_2 RUNNING other", "")):
+            with self.subTest(queue=queue):
+                self.script("squeue", f"echo 852 RUNNING praxic-{pools[0]}; echo 853 RUNNING praxic-{pools[1]}")
+                self.study.collect()
+                self.script("squeue", queue)
+                self.script("sacct", accounting)
+                with self.assertRaisesRegex(Error, "squeue"):
+                    self.study.collect()
+                self.silent()
+                for pool in pools:
+                    self.study.cancel(pool)
+                self.assertFalse((self.home / "stopped").exists())
+
+    def test_a_dispute_survives_setting_the_pool_aside_and_restoring_it(self):
+        pool = self.numbered()
+        s = self.study
+        self.script("sacct", "echo '48|office|COMPLETED'")
+        s.collect(pool, set_aside=True)
+        (s.home / "set-aside" / pool).rename(s.batches.path(pool))
+        self.silent()
+        with self.assertRaisesRegex(Error, "squeue"):
+            s.collect(pool)
+        s.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
+
+    def test_a_lost_reply_cannot_authorize_cancelling_a_disputed_number(self):
+        pool = self.lost_second_reply()
+        self.script("squeue", f"echo 48_1 RUNNING praxic-{pool}-2")
+        self.study.cancel(pool)
+        self.assertFalse((self.home / "stopped").exists())
 
     def test_every_answer_of_one_command_counts_before_it_acts(self):
         pool = self.lost_second_reply()

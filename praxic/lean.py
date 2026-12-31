@@ -383,7 +383,7 @@ class _Recorder:
             old = self.study._find(name)
             if old and self.study.producer(name):
                 raise Error(f"{name} was a proved theorem and is now an axiom. Remove its claim first")
-            self.claims[name] = self.study.claim(name, row["type"])
+            self.claims[name] = self.study.claim(name, self._statement(row))
         return self.claims[name]
 
     def _target(self, theorem):
@@ -396,28 +396,34 @@ class _Recorder:
             source = self.names.get(goal.removeprefix(f"{MODULE}."))
             if source and self.study.data(source)["kind"] == "claim":
                 return source, True
-        return self.study.claim(name, theorem["type"]), False
+        return self.study.claim(name, self._statement(theorem)), False
 
-    def _meaning(self, theorem, row):
-        """All the words that someone vouches for who judges what a theorem says about a claim.
+    def _statement(self, declaration, row=None):
+        """What a theorem or axiom says, including arguments Lean normally hides.
 
-        The type can name an exported claim, also through a definition. The name stays when
-        the statement behind it changes, so quote the statement.
+        For a claim written by a person, this is the assumption about its meaning.
+        Follow definitions from the type alone. A proof can use other claims too.
         """
-        rows = {f"{MODULE}.{alias}": self.study.data(source) for alias, source in self.names.items()}
-        todo, seen, quoted = re.findall(r"[^\s(){}\[\]⟨⟩,:]+", theorem["type"]), set(), {}
+        todo, seen, quoted = list(declaration["typeUses"]), set(), {}
         while todo:
             name = todo.pop()
             if name in seen or name not in self.known or self.known[name]["category"] != "definition":
                 continue
             seen.add(name)
             todo += self.known[name]["uses"]
-            if (source := rows.get(name)) and source["kind"] == "claim" and source["lean"]:
-                quoted[name] = source
-        lines = [f"The Lean theorem {theorem['name']} : {theorem['type']} says what is meant by "
-                 f"{row['name']!r}: {self.study.contents(row)}"]
-        if row["lean"] and row["name"] not in {source["name"] for source in quoted.values()}:
-            lines.append(f"The Lean statement of {row['name']!r} is {row['lean']}")
+            if name.startswith(f"{MODULE}.") and (key := self.names.get(name.removeprefix(f"{MODULE}."))):
+                source = self.study.data(key)
+                if source["kind"] == "claim" and source["lean"]:
+                    quoted[name] = source
+        statement = declaration["type"]
+        lines = [statement]
+        if row:
+            lines = [f"The Lean theorem {declaration['name']} : {statement} says what is meant by "
+                     f"{row['name']!r}: {self.study.contents(row)}"]
+            if row["lean"] and row["name"] not in {source["name"] for source in quoted.values()}:
+                lines.append(f"The Lean statement of {row['name']!r} is {row['lean']}")
+        if declaration["explicit"] != statement:
+            lines.append(f"With all arguments shown: {declaration['explicit']}")
         lines += [f"In it, {name} stands for {source['lean']}" for name, source in sorted(quoted.items())]
         return "\n".join(lines)
 
@@ -439,7 +445,7 @@ class _Recorder:
                 inputs[used] = study.claim(used, f"The Lean axiom {used}")
         if stated:
             meaning = f"meaning:{claim}"
-            study.claim(meaning, self._meaning(theorem, row), about="")
+            study.claim(meaning, self._statement(theorem, row), about="")
             inputs[meaning] = meaning
         maker = study.producer(claim)
         same = study.records.ops.get(f"lean:{name}")

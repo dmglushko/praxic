@@ -125,7 +125,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **If neither `squeue` nor `sacct` answers**, `cancel` stops the jobs by number
   alone and cannot check their names. Slurm refuses numbers that belong to other
   users, but one of your own jobs could have it after Slurm started counting again.
-  A number that Slurm once gave another name is left alone, also then.
+  Praxic leaves disputed numbers alone until the queue answers successfully
+  and Slurm reports only the expected name. Retry after the outage.
 - **A job that you rename** is no longer recognised. Praxic keeps its work reserved
   until the worker reports its end, and does not call `scancel` for it. Restore the name with
   `scontrol update JobId=NUMBER JobName=NAME`, which the warning gives.
@@ -259,7 +260,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Meaning** is not checked. Whether a Lean statement says what the text says
   stays an assumption, called `meaning:CLAIM`. It quotes the Lean statements of
   claims, but not the definitions in your own files. If you change such a
-  definition, read the assumption again and `confirm` it.
+  definition, read the assumption again and `confirm` it. The next `prove`
+  in an older study may add previously hidden arguments or exported statements
+  to a claim. Review any judgments that relied on the shorter text.
 
 ## The record
 

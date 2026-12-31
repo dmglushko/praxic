@@ -148,6 +148,8 @@ class Pool:
             scheduler = None  # it knows some job with this number, but nothing about ours
         if scheduler:
             for match in [job] if job else scheduler.names.get(name, ()):
+                if match in self.disputes:
+                    continue  # another slot may be looking for its job by name
                 live = scheduler.live.get(match, {})
                 queued = queued or next(iter(live.values()), None)
                 if job or scheduler.labels[match] == {name}:
@@ -296,9 +298,11 @@ def poll(pools, state, *, collecting=False):
     queue = slurm.Scheduler(j for p in scheduled for j in p.ids) if scheduled else None
     for pool in scheduled:  # the answer for one pool can contradict what we know about another
         pool.recover(queue)
+    # A failed poll can still reveal a conflict for every pool. Confirmation
+    # always names a single pool, so only then can check_numbers itself refuse.
+    for pool in scheduled:
+        check_numbers(queue, state, pool.batch, pool.ids, pool.record, confirmed=pool.confirmed)
     for pool in pools:
-        if pool in scheduled:
-            check_numbers(queue, state, pool.batch, pool.ids, pool.record, confirmed=pool.confirmed)
         pool.resolve(queue if pool in scheduled else None, collecting=collecting)
         if pool.changes:
             state.update(pool.batch.name, **pool.changes)

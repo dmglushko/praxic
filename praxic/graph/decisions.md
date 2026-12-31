@@ -46,17 +46,23 @@ the text could move into the statement unnoticed, and a guess about the border c
 take a repeated call for new words. A judgment or proof now also records the digest of
 the text and the Lean statement of each claim it is about. It is one more entry in the facts of
 the run, so the format stays the same and commands that read a claim get the same bytes.
+Keeping the text digest for each cited Lean claim lets `check` compare unchanged
+claims without opening their files. Check the boundary between the two parts
+during signing too, since the combined digest can stay the same during an edit.
 For an older record, words that fit several pairs of text and statement ask for a review. That is the case if the
 text or the statement has more than one line. If both have one line, we assume
 that they were judged as they are, because otherwise every older claim with a Lean statement would need
 a review. A repeated `judge` call that fits any reading signs nothing.
 
 The assumption `meaning:CLAIM` of a proof now quotes the theorem, the claim and its Lean statement.
-It also quotes every exported claim that the type of the theorem names, because
-`Praxic.bound` keeps its name when the statement behind it changes. Before, whoever
-judged it stayed responsible for whatever the two said later. A judged one in an
-existing study needs review once, at the next `prove`, because the old text does
-not say which words were read. One that nobody judged stays an assumption.
+It also quotes the Lean statements of exported claims in the theorem's type.
+Lean can print `@Through Praxic.bound` as `Through`. Follow constants from the
+type through definitions, keeping those used only by the proof separate.
+For generated theorem and axiom claims as well as meaning assumptions, keep
+Lean's explicit form when it differs. Otherwise changing an implicit argument,
+instance or universe level could leave a judgment current. At the next `prove`,
+judgments that relied on shorter statements need review. Revisit if long
+statements become hard to inspect.
 
 ### Nobody signs what they did not see (2026-12-31)
 

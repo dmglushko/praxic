@@ -551,10 +551,14 @@ class Batches:
     def _set_aside(self, pool):
         """The way out if a pool cannot be collected. Keep all its files, but let the work run again."""
         error = self._refuse_live(pool)
+        record = self.state.active()[pool.name]
+        if record.jobs:
+            # After release only jobs.json can tell a returning pool about disputed numbers.
+            slurm.announce(pool, record.jobs, record.request, record.outcomes)
         # If the folder comes back, never import again what a newer result may have replaced.
         engine.save(pool / "imported.json", {
             name: {"reserved": sorted(batch.reserved), "report": self.state.report(name)}
-            for name, batch in self.state.active()[pool.name].batches.items() if len(batch.reserved) < len(batch.operations)})
+            for name, batch in record.batches.items() if len(batch.reserved) < len(batch.operations)})
         kept = self.home / "set-aside" / pool.name
         kept.parent.mkdir(exist_ok=True)
         if kept.exists():
