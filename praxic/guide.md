@@ -282,8 +282,17 @@ means the same in all of them. Give it as one text, quoted if it has spaces.
 - `save` and `drop` with a condition take only stored results. `not_stored_results`
   lists what else matches, such as source files, claims and results that never ran.
   `save --check` with a condition exits `1` if it found no file to check.
-- What `trace` and `affects` find is never shortened. With `-s`, hidden data are left out
+- What `trace` and `affects` find is never shortened by default. With `-s`, hidden data are left out
   as starting points, and `hidden` says so. `assumptions`, `verify` and `collect` hide nothing.
+- `trace NAME --exclude-hidden` (`exclude_hidden=True`) leaves familiar assumptions and
+  steps out of a long trace. Use it to read many traces, not to review a result.
+  - `hidden` counts what is gone, and each step says how many of its own inputs are (`left_out`).
+  - What lies behind a hidden step stays. `through_hidden` names the next data that are shown.
+  - Hidden data that are stale or whose last attempt failed stay, with their state in
+    `hidden.included`. So do those with a claim that does not count, and those where `--levels` stopped.
+  - The state of the result, inputs that a claim stands in for, and programs that were not
+    declared are the same as in the full trace. The last two can name hidden data.
+  - For assumptions alone, use `list -s 'assumed and not hidden'`.
 
 ### Compare a sweep
 

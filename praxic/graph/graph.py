@@ -901,13 +901,20 @@ class Graph:
         except CycleError as exc:
             raise Error("Nothing can depend on itself: " + " -> ".join(reversed(exc.args[1]))) from None
 
-    def trace(self, name=None, *, levels=None, select=None, include_hidden=False, _links=None):
-        """What a result rests on. Goes to a claim where it speaks for an input. Never leaves anything out."""
+    def trace(self, name=None, *, levels=None, select=None, include_hidden=False, exclude_hidden=False, _links=None):
+        """What a result rests on. Goes to a claim where it speaks for an input.
+
+        Leaves nothing out, unless you ask for that with ``exclude_hidden``. Then
+        ``hidden`` counts the data that a tag hides, and what lies behind them stays.
+        """
+        if include_hidden and exclude_hidden:
+            raise Error("Choose either to include or to exclude hidden data")
+        options = {"levels": levels, "exclude_hidden": exclude_hidden}
         if select is not None or name is None:
-            return self._each(name, select, include_hidden, functools.partial(self.trace, levels=levels))
+            return self._each(name, select, include_hidden, functools.partial(self.trace, **options))
         results = self._results(name)
         if len(results) > 1:
-            return {"operation": name, "results": [self.trace(n, levels=levels) for n in results]}
+            return {"operation": name, "results": [self.trace(n, **options) for n in results]}
         name = results[0]
         links = Links(self, shallow=True) if levels is not None else _links or Links(self)
         state = self.states([name], levels=levels, links=links)[name]["state"]
@@ -940,7 +947,7 @@ class Graph:
                     **({"does_not_count": unused} if unused else {}),
                 }
             level, depth = below, depth + 1
-        return {
+        report = {
             "data": name,
             "state": state,
             "assumptions": [self._brief(self.data(k)) for k in assumptions],
@@ -948,6 +955,46 @@ class Graph:
             "steps": steps,
             "environment_not_declared": self._trace_environment(steps, links),
         }
+        # A depth limit takes what lies above as current. That is not good enough to leave it out.
+        return self._shorten(report, Links(self) if levels is not None else links) if exclude_hidden else report
+
+    def _shorten(self, report, links):
+        """Leave out of a trace what a tag hides, but no doubt and nothing that lies behind it."""
+        steps, assumptions = report["steps"], [a["name"] for a in report["assumptions"]]
+        found = [n for n in dict.fromkeys((*steps, *assumptions, *report.get("stopped_at", ())))
+                 if n != report["data"] and self._hiding(n)]
+        states = self._observed(found, links)
+        stopped = set(report.get("stopped_at", ()))
+        gone = {n for n in found if n not in stopped and not _troubled(states[n])
+                and "does_not_count" not in steps.get(n, {})}
+
+        def behind(names):
+            """The first data beyond these that stay in the trace."""
+            seen, todo, reached = set(names), list(names), {}
+            while todo:
+                for other in steps.get(todo.pop(), {}).get("rests_on", ()):
+                    if other not in gone:
+                        reached[other] = None
+                    elif other not in seen:
+                        seen.add(other)
+                        todo.append(other)
+            return list(reached)
+
+        shown = {}
+        for name, step in steps.items():
+            if name in gone:
+                continue
+            if passed := [n for n in step["rests_on"] if n in gone]:
+                further = behind(passed)
+                step = {**step, "rests_on": [n for n in step["rests_on"] if n not in gone], "left_out": len(passed),
+                        **({"through_hidden": further} if further else {})}
+            shown[name] = step
+        report["steps"] = shown
+        report["assumptions"] = [a for a in report["assumptions"] if a["name"] not in gone]
+        if count := len(gone.intersection(assumptions)):
+            report["assumptions_left_out"] = count
+        aim = Aim([], [n for n in found if n in gone])
+        return self._mention(report, aim, [n for n in found if n not in gone], links, states=states)
 
     def _trace_environment(self, steps, links):
         """Only the completed trace tells us which builds are visible to the reader."""

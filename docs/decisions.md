@@ -725,7 +725,7 @@ states, in queries, views and actions.
   rejected refusing every action with hidden matches, because routine reruns would always need another
   option. `remove` does stop before it takes hidden data along with others.
 - **What `trace`, `affects` and `assumptions` find is complete.** Only the starting points of a
-  condition can be left out.
+  condition can be left out. [R66](#r66-leaving-hidden-data-out-of-a-trace-is-a-choice-2026-12-31) adds an option for `trace`.
 - **Imported tags get the prefix.** Another study's "final" is not ours. Each entry records
   which import brought it, so a new import cannot take away what the researcher added. If both
   said the same, both are recorded, and the tag stays until neither says so.
@@ -735,10 +735,28 @@ results could come to read them. We rejected Python objects that build a conditi
 command line would need a second form.
 
 Revisit if a new state clashes with a tag somebody uses, if agents
-want conditions on result contents or on what rests on what, or if the goal's wish to hide
-familiar assumptions should reach `trace`. Today they hide in `list`, `status` and `view`.
+want conditions on result contents or on what rests on what.
 
-## R66. Work waits for a data item, not for one attempt (2026-12-30)
+## R66. Leaving hidden data out of a trace is a choice (2026-12-31)
+
+A trace is where someone checks what a result really rests on. The researcher decided that it keeps
+showing everything, with an option to leave out hidden data. An agent that reads many traces can
+then skip familiar assumptions.
+
+- **`--exclude-hidden`** is the opposite of `--include-hidden`. The answer always counts what
+  it left out, in total and in each step.
+- **A hidden step does not cut the chain.** The step before it names the next data that are
+  shown, so a gap is visible and what lies behind it is not lost.
+- **Doubts stay**: stale and failed data, and claims that do not count. Data where `--levels` stopped stay too,
+  since nobody looked behind them. For this Praxic uses the full state, also with `--levels`.
+- **Only `trace` has it.** `affects` answers what to reconsider, and gives names without states, so a
+  gap there is harder to notice. `assumptions` is a plain list, and
+  `list -s 'assumed and not hidden'` already gives the short version with a count.
+
+We rejected leaving out everything behind a hidden step, because one tag could then hide a
+doubtful input. Revisit `affects` if hidden dead ends make its answers too long to read.
+
+## R68. Work waits for a data item, not for one attempt (2026-12-30)
 
 Agents know the next solve while the mesh is still computed, and asked twice to
 start it. This is the promise `build-on-unfinished-work`. A new batch now records which

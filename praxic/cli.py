@@ -270,8 +270,10 @@ def _parser():
     add("check", lambda s, a: s.check(*a.names, levels=a.levels, **_chosen(a)),
         "Say which results are up to date, and why not. Exits with 1 if any is not, also a hidden one",
         names, *choose, levels)
-    add("trace", lambda s, a: s.trace(a.name, levels=a.levels, **_chosen(a)),
-        "Show what a result rests on", maybe, *choose, levels)
+    add("trace", lambda s, a: s.trace(a.name, levels=a.levels, exclude_hidden=a.exclude_hidden, **_chosen(a)),
+        "Show what a result rests on", maybe, *choose, levels,
+        arg("--exclude-hidden", action="store_true",
+            help="leave out what a tag hides, unless it has a problem, and say how much"))
     add("affects", lambda s, a: s.affects(a.name, levels=a.levels, **_chosen(a)),
         "Show what a change would affect", maybe, *choose, levels)
     add("compare", lambda s, a: s.compare(a.a, a.b),

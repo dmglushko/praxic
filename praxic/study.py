@@ -1533,8 +1533,9 @@ class Study(Graph):
             self._observe({}, names, states=states)
         return states
 
-    def trace(self, name=None, *, levels=None, select=None, include_hidden=False, _links=None):
-        report = super().trace(name, levels=levels, select=select, include_hidden=include_hidden, _links=_links)
+    def trace(self, name=None, *, levels=None, select=None, include_hidden=False, exclude_hidden=False, _links=None):
+        report = super().trace(name, levels=levels, select=select, include_hidden=include_hidden,
+                               exclude_hidden=exclude_hidden, _links=_links)
         if (data := report.get("data")) and (op := self.producer(data)):
             self._show_work(report, op, [data], _links)
         return report
