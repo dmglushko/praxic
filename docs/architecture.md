@@ -336,10 +336,22 @@ A change of the records can be refused as a whole, but moving or deleting a file
 cannot be undone. So only the holder of the **claim** does that. The one exception is a new pool. Its folder is
 new, so nobody else can touch it, and the change that adds its rows also reserves its operations. If someone
 else has them by then, deleted copies, or changed the work, nothing is added and the folder goes.
-A new plan can keep the prepared commands if the goals, decisions, reuse, repeats and waits
-still match. Check the supplier's machine and undisputed tickets again before reserving a job
-with a queue dependency. While a pool is active, no copies are deleted. Taking the claim is a change like
-any other, so one machine gets it. Processes of one machine also wait for each other
+While a pool is active, no copies are deleted.
+
+What can still change while preparing a pool or an addition?
+
+| What was prepared | What the client checks before acting |
+| --- | --- |
+| Targets | At reservation, evaluate `--select` again for `run`, `submit` and `add`. Explicit names and the initial selection of `follow` are the caller's targets. With no targets, use the visible work in the current graph. |
+| Source files and stored copies | Check source digests again and reject the plan after any removal. |
+| Decisions, repeats, reuse and commands | If inputs or records changed, compare the new goals, choices, runs and prepared commands, including resources, twins and waits. A follower also checks whether another operation now holds equivalent work. |
+| Suppliers | Recheck any proposed queue dependency against the supplier, its machine, slots and undisputed tickets. Without a queue dependency, workers can wait themselves. |
+| Job requests | The caller's options stay fixed. Reuse a request only for the same folder, size and dependency. A retry gets a new folder. Each call to a user adapter checks its file against the recorded digest. |
+| Existing pool | Check capacity under the claim. A worker can still leave, so admission and departure compete for the same slot. |
+| Submission | Reserve operations together before submitting. Check the submitter and cancellation marker for each job and check for duplicate tickets when recording a reply. Graph edits after reservation do not change a worker's manifest. |
+| Cancellation | Reconcile receipts, check the cluster and poll for job ownership. Check the claim and recorded disputes again before calling the adapter. |
+
+Taking the claim is a change like any other, so one machine gets it. Processes of one machine also wait for each other
 [in turn](../praxic/graph/architecture.md#changes-from-several-machines). A holder counts as gone
 only if it ran on this machine, in this process namespace, and we can see that it no longer does. Everyone
 else needs a person: `take-over` removes the claim, and from then on every change of
@@ -373,8 +385,10 @@ a mistyped name leaves no file behind. The first change that they would make, to
 looked, they may have seen half of a change, so they also start again. So everything on the way to a file step
 must call `still_ours` before it.
 
-A pool remembers the name of its Slurm cluster, as Slurm gave it in the reply to `sbatch`. Another cluster can use the same job numbers, so from there
-nothing is polled or cancelled, and neither if the machine cannot tell its cluster. Only a person can confirm that
+Praxic asks `scontrol` for the local Slurm cluster at submission and checks any cluster
+in the reply to `sbatch`. A successful lookup lasts for the process. A failed one is shared
+only among suppliers checked in one pass. Where a pool has a recorded cluster, a client
+that cannot match it will neither poll nor cancel the jobs. Only a person can confirm that
 the jobs ended, and even then a job in the queue with the name of this pool is a veto. If a later job lands on another
 cluster, the submission stops and the pool names both, so no machine decides about it alone.
 
@@ -398,6 +412,8 @@ A submitter records its machine, PID and start time before it gives the claim ba
 While it waits for Slurm, collectors may import results but cannot recover
 IDs or archive that batch. Once that process is gone, any client here can take over.
 It writes `jobs.json` first and takes its name out of the records last, as anyone may move the folder after that.
+If a cancellation arrived while waiting for the last reply, it keeps its name there while
+stopping identified jobs. A later receipt update can fail without preventing that cancellation.
 If interrupted between the two, the submitter or the next client saves the longer list of jobs
 and its cluster before clearing the submitter. A poll cannot replace the file with a shorter
 list or forget a second cluster. Conflicting IDs stop the call.
@@ -441,8 +457,10 @@ An ID on one machine says nothing about another. Submission and recovery
 check other active pools for that ticket on the same machine before saving
 it. The Slurm adapter checks every name reported for an allocation number,
 including during recovery by name. For every adapter the pool saves the
-other name by ticket under `outcomes.disputes`. A successful poll must
-confirm the original name and ticket before the entry can be removed. Accounting alone cannot clear a conflict during an outage.
+other name by ticket under `outcomes.disputes`. A preliminary poll can add that
+evidence in the records even if the caller never obtains the claim. Only the
+holder reconciles the receipt with the records and clears disputes in collection.
+A successful poll must confirm the original name and ticket before the entry can be removed. Accounting alone cannot clear a conflict during an outage.
 A conflict rules out cancelling by number or using that job's state to
 release work. A worker can still report its own exit. Every check during manual confirmation
 vetoes release on seeing a live job under a saved number. Cancellation
@@ -514,7 +532,10 @@ that report without importing again.
 The database records which batch, operation and failure
 state of a pool reached a caller. The CLI adds these after flushing its
 output, even if another collector has since archived the pool.
-A named addition only acknowledges its own problems. Automatic collection
+A named addition only acknowledges its own problems. A follower can retry work
+it has already seen in this call, including in an idle pool. It lists problems
+outside its targets in the final report and acknowledges nothing if it aborts
+without that report. Automatic collection
 checks undelivered outcomes. Explicit reports retain every failure.
 A pool with undelivered problems stays listed as archived until they
 have all been delivered. Successful local runs also keep archives.

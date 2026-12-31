@@ -889,7 +889,9 @@ class Graph:
                                 records.tags[t]["hidden"] for t in records.tags_of(n)))
             reasons = [r for r in records.rules.values() if r["claim"] in doomed and r["owner"] not in doomed]
             if reasons and not cascade:
-                raise Error(f"{reasons[0]['claim']!r} is a reason in the map of {reasons[0]['owner'].removeprefix(TEMPLATE)!r}")
+                owner = reasons[0]["owner"].removeprefix(TEMPLATE)
+                raise Error(f"{reasons[0]['claim']!r} is a reason in the map of {owner!r}. "
+                            "Change the map first or repeat with --cascade to remove the reason too")
             if (others := sorted(doomed.keys() - chosen)) and not cascade:
                 raise Error(f"This also removes {', '.join(others)}. Repeat with --cascade to remove them too")
             unseen = [f"{n} ({', '.join(tags)})" for n in others if n not in asked and (tags := self._hiding(n))]

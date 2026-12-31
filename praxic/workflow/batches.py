@@ -194,6 +194,8 @@ class Batches:
             self._asked.clear()  # A successful look has no second half under the claim.
         finally:
             records.only_look = self.locked = False
+            # Even a client that cannot get the claim must warn later callers.
+            self._asked.save(self.state)
 
     def _unclaim(self, key):
         """Whatever was done is done, so this never raises. The next one with a claim can clear it up.
@@ -212,8 +214,6 @@ class Batches:
         self.passed_on = False
         self._issues.clear()
         self._elsewhere.clear()
-        if not self.state.records.only_look:
-            self._asked.save(self.state)
         self._restore_copies()
         for name, owner in self.state.owners().items():
             # A collector can die between moving the folder and saying so.
@@ -1003,7 +1003,7 @@ class Batches:
                 done()
                 self.state.update(batch.name, submitter=None)
                 report = self._collect(bring_in, {batch: self._read(batch)})[batch.name]
-            self.deliver(batch.name, _problems(batch.name, report))
+            self.deliver(batch.name, problems_of(batch.name, report))
             self.hand_over()
             raise machines.Rejected(f"{exc}. See praxic collect {batch.name}", later=exc.later) from None
 
@@ -1072,6 +1072,7 @@ class Batches:
                 raise Error(f"Cancellation marked. {problem}")
             try:
                 self.still_ours()
+                self.state.check_disputes(name, view.disputes)
                 machines.cancel(view.machine, jobs)
             except Error as exc:
                 raise Error(f"{marker}. {exc}. Retry praxic cancel {name}{detail}") from None
@@ -1121,7 +1122,7 @@ class Batches:
                 reports[name].setdefault("warnings", []).append(warning)
         for key, report in reports.items():
             summarize(report, pool_running=report.get("pool_running"))
-            self.deliver(report.get("pool", key), _problems(key, report))
+            self.deliver(report.get("pool", key), problems_of(key, report))
         return reports
 
     def settle(self, bring_in, operations=None):
@@ -1159,18 +1160,19 @@ class Batches:
             raise Error(". ".join([*notices, "No new work started"]))
 
     def _unread_warning(self, selected):
-        pending = [name for name in self.unreported() if name not in selected and not self._reported(name)]
+        pending = [name for name in self.unreported()
+                   if name not in selected and self._pending(name, self.state.problems(name))]
         if pending:
             return f"Unread failures in other batches: {', '.join(pending)}. Run praxic collect"
         return None
 
-    def _reported(self, name):
+    def _pending(self, name, keys):
         """A follower may already have these failures for delivery at the end of the command."""
-        pending = self.state.problems(name) - (self.state.delivered(name) or set())
+        pending = keys - (self.state.delivered(name) or set())
         for pool, keys in self._delivered:
             if pool == name:
                 pending -= keys
-        return not pending
+        return pending
 
     def finish_local(self, batch, bring_in):
         """Import what a local worker did. Keep its logs with the report."""
@@ -1504,7 +1506,7 @@ class Batches:
                 for part in _reports(report):
                     part["worker_conflicts"] = list(view.conflicts.values())
             if not view.running:  # The folder moves next. If that is all we get to do, the problems are known.
-                self.state.update(batch.name, problems=sorted(_problems(batch.name, report)))
+                self.state.update(batch.name, problems=sorted(problems_of(batch.name, report)))
             return report
 
         return self.state.records.repeat(work, self.state.edit)
@@ -1557,10 +1559,10 @@ class Batches:
 
     def _outstanding(self, name, report):
         seen = self.state.delivered(name)
-        return set() if seen is None else _problems(name, report) - seen
+        return set() if seen is None else self._pending(name, problems_of(name, report))
 
     def deliver_report(self, name, report):
-        self.deliver(name, _problems(name, report))
+        self.deliver(name, problems_of(name, report))
 
     def deliver(self, name, keys):
         """Acknowledge only the outcomes this caller actually received. They count from ``acknowledge`` on."""
@@ -1611,7 +1613,7 @@ def foreign(name, record):
             f"jobs ended, use praxic collect {name} --confirm-ended")
 
 
-def _problems(name, report):
+def problems_of(name, report):
     if "problems" in report:
         return set(map(tuple, report["problems"]))
     keys = set()

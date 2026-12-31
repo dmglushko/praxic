@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import time
+from functools import cache
 from pathlib import Path
 
 from .. import machine
@@ -282,7 +283,7 @@ class Crew:
         self.next_look = self.next_query = _NEVER
         self.delay = 0
 
-    def look(self, root, now):
+    def look(self, root, now, cluster):
         """Read the files of the pool, at most every few seconds."""
         cancelled = (root / "cancel").exists()
         if cancelled and not self.cancelled:
@@ -296,22 +297,22 @@ class Crew:
             if "departed" in record:
                 self.departed.add(record["departed"])
             self.next_entry += 1
-        self._resolve(root, now)
+        self._resolve(root, now, cluster)
         self.next_look = now + min(5, engine.LEASE / 4)
 
-    def hear(self, root, queue, now):
+    def hear(self, root, queue, now, cluster):
         """Take in an answer from the machine. Ask again soon at first, then once per lease."""
         self.delay = min(engine.LEASE, max(min(5, engine.LEASE / 4), 2 * self.delay))
         self.next_query = now + self.delay
         # A partial answer can reveal a conflict but cannot settle one.
         self.disputes = queue.disputes(self.requests, self.disputes)
         self.queue = None if queue.error else queue
-        self._resolve(root, now)
+        self._resolve(root, now, cluster)
 
-    def _resolve(self, root, now):
+    def _resolve(self, root, now, cluster):
         view = pools.Pool(root, self.manifest, self.departed, submission.announced(root))
         self.machine = view.machine
-        if view.cluster and view.cluster != slurm.cluster():
+        if view.cluster and view.cluster != cluster():
             self.machine = self.queue = None
         if view.requests != self.requests:
             self.requests, self.next_query, self.queue = view.requests, _NEVER, None
@@ -360,10 +361,13 @@ class Suppliers:
     def look(self, roots):
         """Update the crews of these pools, with at most one poll per machine. ``roots`` is {pool: its folder}."""
         now = time.monotonic()
+        # One timeout for all suppliers leaves time for the worker's next heartbeat.
+        # A later look, a submission or a cancellation must be free to ask again.
+        cluster = cache(slurm.cluster)
         crews = [self.crews.setdefault(pool, Crew(pool)) for pool in roots]
         for crew in crews:
             try:
-                crew.look(roots[crew.pool], now)
+                crew.look(roots[crew.pool], now, cluster)
             except _UNREADABLE:
                 continue  # a delayed or moving folder
         quiet = [crew for crew in crews if crew.quiet and not crew.over and now >= crew.next_query]
@@ -373,7 +377,7 @@ class Suppliers:
             queue = self.ask(group[0].machine, requests, timeout=machines.POLL_TIMEOUT)
             for crew in group:
                 try:
-                    crew.hear(roots[crew.pool], queue, now)
+                    crew.hear(roots[crew.pool], queue, now, cluster)
                 except _UNREADABLE:
                     continue
 

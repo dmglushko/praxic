@@ -161,7 +161,7 @@ class Claims(MapCase):
 
     def test_a_claim_in_use_is_not_removed_by_accident(self):
         self.threads_claim()
-        with self.assertRaisesRegex(Error, "reason in the map of 'solve'"):
+        with self.assertRaisesRegex(Error, "reason in the map of 'solve'.*--cascade"):
             self.study.remove("no-threads")
         self.study.remove("no-threads", cascade=True)
         self.assertTrue(self.depends("solve8"))

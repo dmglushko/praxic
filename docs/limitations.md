@@ -148,8 +148,9 @@ limits on CPUs, memory and concurrent jobs per user.
   that claim also wait. Continue or end the stopped process.
 - **Only the Slurm cluster that has the jobs of a pool can manage it.** Praxic remembers its name, and
   refuses to submit to another cluster, for example with `--clusters` or `SBATCH_CLUSTERS`.
-  It cannot do so if `scontrol show config` does not work when you submit. Then do not collect the pool from
-  another cluster that shares the folder, because that one may know the same job numbers.
+  If `scontrol show config` fails at submission and `sbatch` returns no cluster name,
+  Praxic cannot tell which cluster accepted the jobs. Collect or cancel them only from the
+  cluster where you submitted them. Another cluster may use the same job numbers.
 - **Clocks that are wrong by more than an hour** can hide a change of a source file on a network
   filesystem, if it happens within the same clock tick as the change before. On Lustre, the
   machines themselves set the times of files, so `clean` may remove the unfinished
@@ -378,7 +379,7 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
 - **Copies of active studies** retain the original job IDs and absolute paths.
   A copy made while a writer is active can also miss results. Wait for
   the writer and the transfer to finish before opening the copy. To see
-  results early, collect and save them on the writer host. Cancel jobs
+  results early, collect and save them in the original study. Cancel jobs
   from the original study and never execute copied job scripts.
 - **Lost submission replies** can require intervention if Slurm has no
   unique matching job or accounting is unavailable. Follow the

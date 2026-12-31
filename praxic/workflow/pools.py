@@ -369,26 +369,25 @@ class Observations:
             self.conflicts[pool.batch] = pool.machine, conflicts
 
     def save(self, state):
-        """Under the claim, keep new conflicts without replacing a later observation."""
+        """Only add evidence here. Clearing it and updating worker receipts need the claim."""
         if not self.conflicts:
             return
-        records, receipts = state.active(), {}
-        for batch, (ref, conflicts) in self.conflicts.items():
-            record = records.get(batch.name)
-            if not record or record.machine != ref or not record.jobs:
-                continue
-            disputes = record.outcomes.get("disputes", {})
-            new = {job: conflicts[job] for job in record.jobs if job in conflicts and job not in disputes}
-            if new:
-                saved = {**record.outcomes, "disputes": disputes | new}
-                state.update(batch.name, outcomes=saved)
-                receipts[batch] = record, saved
-        self.conflicts.clear()
-        # As in poll(), record all conflicts before an unreadable receipt can interrupt us.
-        for batch, (record, saved) in receipts.items():
-            if batch.is_dir():
-                submission.announce(batch, record.jobs, record.request, saved, record.cluster,
-                                    before=state.records.check_fence)
+
+        def record_conflicts():
+            records = state.active()
+            for batch, (ref, conflicts) in self.conflicts.items():
+                record = records.get(batch.name)
+                if not record or record.machine != ref or not record.jobs:
+                    continue
+                disputes = record.outcomes.get("disputes", {})
+                new = {job: conflicts[job] for job in record.jobs if job in conflicts and job not in disputes}
+                if new:
+                    state.update(batch.name, outcomes={**record.outcomes, "disputes": disputes | new})
+
+        state.records.repeat(record_conflicts, state.edit)
+        # Another collector can identify the job again before we obtain the claim.
+        # An earlier conflict is no longer a safe answer even if the disputed set is empty again.
+        self.clear()
 
 
 def poll(pools, state, *, collecting=False, independent=False, asked=None):
@@ -421,6 +420,8 @@ def poll(pools, state, *, collecting=False, independent=False, asked=None):
     # A later query can contradict an earlier receipt. Save every dispute even if one pool fails.
     for pool, queue in queues.items():
         record = records[pool.batch.name]
+        if pool.disputes != record.outcomes.get("disputes", {}):
+            raise Error(f"Job ownership changed during the poll of {pool.batch.name}. Try again")
         pool.saved = state.remember_disputes(pool.batch, record, pool.requests, queue)
         pool.disputes = pool.saved.get("disputes", {})
     for pool in queues:
@@ -435,6 +436,7 @@ def poll(pools, state, *, collecting=False, independent=False, asked=None):
             # Resolving a slot can close its start marker. Only repeat the record change,
             # checking ownership against every submission that won the race to save first.
             def check(pool=pool):
+                state.check_disputes(pool.batch.name, pool.disputes)
                 if jobs := pool.changes.get("jobs"):
                     if jobs[-1] in submission.other_tickets(state.active(), pool.machine, pool.batch.name):
                         raise Error(f"Duplicate job ID {jobs[-1]} on {pool.machine['name']}")

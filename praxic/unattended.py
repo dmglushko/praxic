@@ -13,7 +13,7 @@ import time
 from .store import Error, dumps
 from .twins import Known
 from .workflow import engine, failures, machines
-from .workflow.batches import Outdated
+from .workflow.batches import Outdated, problems_of
 
 TRIES = 3  # allocations that may end while a command runs before we give up on it
 PATIENCE = 600  # seconds in which the queue, a lock or a job may stay out of reach
@@ -51,6 +51,8 @@ class Follower:
         self.idle = False  # nothing to start and nothing to wait for
 
     def run(self, every):
+        batches = self.study.batches
+        defer, batches.defer = batches.defer, True  # Wait for the final report, including for Python callers.
         since = None
         try:
             while True:
@@ -61,7 +63,7 @@ class Follower:
                     raise exc.__cause__ from None
                 except (Error, OSError, sqlite3.OperationalError, Outdated) as exc:
                     if isinstance(exc, Outdated):
-                        exc = Error("The plan changed before work could be reserved. Checking again")
+                        exc = Error("The plan changed before work could be reserved")
                         self._deliver()
                     now = time.monotonic()
                     if isinstance(exc, machines.Rejected) and self._working():
@@ -72,11 +74,16 @@ class Follower:
                                     "Start praxic follow again to continue") from None
                     self._say(f"Waiting: {exc}")
                 if self.stopped or self.idle and not self._own():
-                    return self._result()
+                    result = self._result()
+                    break
                 time.sleep(every)
         finally:
             self._close()
-            self._deliver()
+            # A refusal or an interrupt prints no final report. Its unseen problems stay unread.
+            batches.defer = defer
+            batches.forget_delivery()
+        self._deliver()
+        return result
 
     def _deliver(self):
         """Each look and close starts a new delivery. Keep all reports until the caller has them."""
@@ -167,8 +174,7 @@ class Follower:
         Returns a plan if it needs a new allocation.
         """
         study, self.idle = self.study, False
-        if study.batches.defer:
-            self._deliver()
+        self._deliver()
         self.wanted = self._operations(study._upstream(study._goals_and_steps(self.aim)))
         for pool in self._watch(self.wanted):
             try:
@@ -230,8 +236,7 @@ class Follower:
         known = study._known_failures()
         for name, recipe, resources, inputs, _ in self._given_up():
             known.fail(name, recipe, resources, inputs)
-        for name, task, results in study.batches.under_way():
-            known.hold(name, task, results)
+        study._under_way(known)
 
         def told(plan):
             self._note(plan)
@@ -248,6 +253,7 @@ class Follower:
         work = study._new_work(
             self.aim, known, told=told, spoilt=spoilt, pending=held, supplies_needed=self.waiting_for,
             fits=lambda task: size([task]))
+        work.plan["following"] = True
         for name, twin in work.waits.items():
             self._say(f"{name} waits for {twin}, which does the same work")
         given_up = {name for name, *_ in self._given_up()}
@@ -410,4 +416,15 @@ class Follower:
                                  if name not in report["failed"] and name not in lost]
 
         result = study._conclude(self.aim, report, add)
+        # A collected pool can also have failed work outside the requested targets.
+        # Keep the verdict about those targets, but show every failure we acknowledge.
+        for pool, collected in self.reports.items():
+            for batch, operation, state in sorted(problems_of(pool, collected)):
+                if operation in result.get(state, ()):
+                    continue
+                part = collected if batch == pool else collected["additions"][batch]
+                why = part.get("failed", {}).get(operation, {}).get("error") or part.get("not_followed", {}).get(operation)
+                detail = f": {why}" if why else ""
+                result.setdefault("warnings", []).append(f"{operation} {state} in batch {batch}{detail}. "
+                                                         f"See praxic collect {pool}")
         return {**result, "succeeded": result["succeeded"] and not self.stopped}

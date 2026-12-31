@@ -268,6 +268,10 @@ steps (`--idle-seconds`), and you pay for that.
 | `1` | It ended without that. Something failed, was dropped or withdrawn, needs your review or may still be running | Read the report |
 | `2` | It was refused, crashed or gave up, for example because Slurm did not answer or the disk was full for ten minutes | Fix it if needed and start it again |
 
+A pool may also contain work you did not ask `follow` to finish. Check the warnings
+for problems with that work, even on exit `0`. If `follow` ends without a report,
+`praxic collect` still shows the problems it found.
+
 If it dies, the jobs finish the work they have and nothing is lost. Start the
 same command again and it takes over the same jobs. A user service does this for you:
 
@@ -641,7 +645,8 @@ If the machine cannot be reached, check and stop its jobs directly. If
 an adapter reports a different name for a ticket, Praxic reports both names,
 keeps the work reserved and ignores that job's state until a successful
 queue check shows only the expected name. A worker can still report its own
-exit. Praxic never cancels a disputed ticket. On Slurm a number may have been
+exit. Praxic remembers the conflict even if the check ends with `Busy`.
+Praxic never cancels a disputed ticket. On Slurm a number may have been
 reused, a job renamed or accounting left behind during a queue outage.
 Check the owner with `sacct -D -j NUMBER` before using `scancel` or
 `--confirm-ended`. A live job under that number blocks confirmation.
@@ -948,7 +953,8 @@ over a shared filesystem with hard links, such as NFS or Lustre.
 - A change that another machine overtook is made again on the new state, or refused
   as a whole. Only `with study.edit():` blocks need your help: catch
   `praxic.Conflict` and run the block again.
-- `run`, `submit` and `add` check the source files again before reserving work. If the plan
+- `run`, `submit` and `add` check the source files and evaluate `--select` again
+  before reserving work. If the plan
   keeps changing, they stop after ten attempts. Unrelated edits do not restart
   preparation. `follow` explains when the plan changes, pauses until the next
   check and gives up after ten minutes without progress.

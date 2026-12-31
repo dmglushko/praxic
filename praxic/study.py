@@ -1161,6 +1161,11 @@ class Study(Graph):
                 raise Error(f"Cannot plan around {', '.join(sorted(excluded))}. This is a bug in Praxic")
             plan = None
 
+    def _under_way(self, known):
+        """A follower waits for equivalent work even when someone else named it differently."""
+        for name, task, results in self.batches.under_way():
+            known.hold(name, task, results)
+
     def _known_failures(self, names=None):
         """Index the last attempt of every participating step by what actually ran."""
         known, latest, links = Known(), self.batches.state.failures(), Links(self)
@@ -1411,12 +1416,16 @@ class Study(Graph):
             previous = report.report
 
             def prepare(options=options, previous=previous):
+                nonlocal aim
+                if select is not None:
+                    aim = self._work(targets, select, include_hidden)
                 # Only a successful reservation can tell us what this round waits for.
                 report.report = deepcopy(previous)
                 plan = self._plan_and_reuse(aim, **options)
                 self._restore_inputs(aim)
                 work = self._new_work(aim, self._known_failures(report.lost), plan=plan, told=report.plan, **options)
                 plan = work.plan
+                plan["select"] = select, include_hidden
                 report.same(work.fails)
                 if plan["run"]:
                     # Waiting for additions would only delay the steps that a decision asks for.
@@ -1544,19 +1553,31 @@ class Study(Graph):
         """Under the change that reserves work, compare what matters to this particular request."""
         if self.records.removals != plan["state"][1]:
             raise Outdated
+        aim, options = plan["asked"]
+        select, include_hidden = plan.get("select", (None, False))
+        if select is not None and self._work((), select, include_hidden) != aim:
+            raise Outdated
         if self._changed_since(plan) or self.records.last != plan["revision"]:
-            aim, options = plan["asked"]
             now = self._plan(aim=aim, **options)
             # Reuse was bound already. A new binding or decision needs another change.
             if now["reused"] or any(now[k] != plan[k] for k in (
                     "goals", "available", "wanted", "fresh", "undecided", "not_chosen", "run")):
                 raise Outdated
             if commands is not None:
-                current = self._tasks(now, dry_run=True, checking=True)
+                try:
+                    current = self._tasks(now, dry_run=True, checking=True)
+                except _Unprepared as exc:
+                    # On the next pass a follower can set this one step aside and run the rest.
+                    raise Outdated from exc
                 if commands.asked:
                     current = self.batches.join(current, named=False)
                 if commands != current:
                     raise Outdated
+                if plan.get("following"):
+                    known = Known()
+                    self._under_way(known)
+                    if any(known.among(current.tasks, current.twins)):
+                        raise Outdated
         # A supplier can gain or lose tickets without changing the graph.
         if dependency:
             batch, ref, expected = dependency
@@ -1645,7 +1666,7 @@ class Study(Graph):
         def prepare(size):
             aim = self._work(targets, select, include_hidden)
             plan = self._plan_and_reuse(aim, fresh=fresh, before=lambda commands: size(commands.tasks))
-            return {**plan, "warnings": warnings, "aim": aim, "named": bool(targets)}
+            return {**plan, "warnings": warnings, "aim": aim, "named": bool(targets), "select": (select, include_hidden)}
 
         return self._launch(prepare, profiles, adapter, ref, automatic=workers is None, idle_seconds=idle_seconds)
 
@@ -1661,20 +1682,20 @@ class Study(Graph):
         partition = self._partitions(profiles, automatic)
         process, done = submitter(self.home)
 
-        batch = None
-        sized = {}
-
-        def folder():
-            nonlocal batch
-            if batch is None:
-                batch = self.batches.new_pool()
-            return batch
-
-        def size(tasks, condition=None):
-            return submission.requests(adapter, folder(), tasks, profiles=profiles, automatic=automatic,
-                                       after=condition, prepared=sized)
-
         def start():
+            # A request names the pool and its launch script. Neither belongs to the next attempt.
+            batch, sized = None, {}
+
+            def folder():
+                nonlocal batch
+                if batch is None:
+                    batch = self.batches.new_pool()
+                return batch
+
+            def size(tasks, condition=None):
+                return submission.requests(adapter, folder(), tasks, profiles=profiles, automatic=automatic,
+                                           after=condition, prepared=sized)
+
             if (plan := prepare(size)) is None:
                 return None
             report = {"batch": None, "pool": None, "reused": sorted(plan["reused"]), "jobs": [],
@@ -1781,6 +1802,7 @@ class Study(Graph):
         pool, partition, machine = root.name, manifest.get("partition"), manifest.get("machine")
         aim = self._work(targets, select, include_hidden)
         plan = self._plan_and_reuse(aim, fresh=fresh)
+        plan["select"] = select, include_hidden
         commands = self._tasks(plan)
         report = {"pool": pool, "batch": None, "operations": commands.order,
                   "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"], **self._choices_made(plan)}
@@ -2365,7 +2387,9 @@ class Study(Graph):
         running = sorted([*pools, *unreadable])
         unread = self.batches.unreported()
         older_unread = unread if unread and not self.records.in_changes else []
-        steps = [f"praxic collect {name}" for name in unread]
+        steps = [f"Collect {name} with the version that submitted it" for name in progress.incompatible + older_unread]
+        if not older_unread:
+            steps.extend(f"praxic collect {name}" for name in unread)
         remote = {name: info["remote_host"] for name, info in pools.items() if "remote_host" in info}
         warnings = [warning for info in pools.values() for key in ("worker_conflicts", "warnings")
                     for warning in info.get(key, ())]
@@ -2374,13 +2398,11 @@ class Study(Graph):
         if remote:
             warnings.append(f"Remote progress of {', '.join(remote)} may lag. Delayed files or a recent worker "
                             "exit can make queued and running counts inaccurate. Verify on the host running the pool.")
-            steps = [f"manage local pool {name} on {host}. Process status cannot be verified here"
-                     for name, host in remote.items()]
-        elif unreadable or older_unread:
-            steps = [f"Collect {name} with the version that submitted it" for name in progress.incompatible + older_unread]
-            if len(unreadable) > len(progress.incompatible):
-                steps.append("Retry status when all pool files are visible")
-        elif running:
+            steps.extend(f"manage local pool {name} on {host}. Process status cannot be verified here"
+                         for name, host in remote.items())
+        if len(unreadable) > len(progress.incompatible):
+            steps.append("Retry status when all pool files are visible")
+        elif running and not (remote or unreadable or older_unread):
             steps.append("praxic collect")
         if any(info["running"] for info in pools.values()):
             warnings.append("Operation states are sampled during a scan. Running counts can exceed the core count. "

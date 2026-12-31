@@ -307,10 +307,13 @@ def submit(adapter, ref, batch, slots, known, state):
 
         try:
             if last:
-                tell()  # A later collector may move the pool as soon as the submitter is released.
+                tell()
         finally:
+            # A collector can archive the pool as soon as we release it. Keep it
+            # while we still have to stop jobs for a cancellation made during submit.
+            release = last and not (batch / "cancel").exists()
             state.update(pool, jobs=known, request=None, cluster=where, check=check,
-                         **({"submitter": None} if last else {}))
+                         **({"submitter": None} if release else {}))
         if elsewhere:
             raise Error(f"Slurm gave job {job_id} of pool {pool} to the cluster {told}, and this machine uses "
                         f"{slurm.cluster() or 'an unknown one'}. Nothing more was submitted. Manage the pool on {told}, or "
@@ -321,15 +324,22 @@ def submit(adapter, ref, batch, slots, known, state):
             selected = machines.requests(batch, known)
             queue = machines.poll(ref, selected)
             records = state.active()
+            if pool not in records:
+                raise Error(f"Pool {pool} was already collected. Check jobs {', '.join(known)} on {ref['name']}")
             saved = state.remember_disputes(batch, records[pool], selected, queue)
-            if saved != records[pool].outcomes:
-                announce(batch, known, outcomes=saved, cluster=where, before=state.records.check_fence)
             others = other_tickets(records, ref, pool)
             safe = {ticket: name for name, ticket in selected.items()
                     if ticket not in others and ticket not in saved.get("disputes", {}) and not queue.conflicts(name, ticket)
                     and (queue.cancel_by_receipt or ticket in queue.live)}
-            if safe:
-                machines.cancel(ref, safe)
+            try:
+                if safe:
+                    state.records.check_fence()
+                    state.check_disputes(pool, saved.get("disputes", {}))
+                    machines.cancel(ref, safe)
+            finally:
+                # A failed receipt update must not prevent stopping the jobs we have identified.
+                if saved != records[pool].outcomes and batch.is_dir():
+                    announce(batch, known, outcomes=saved, cluster=where, before=state.records.check_fence)
             raise Error(f"Batch {pool} was cancelled during submission")
     return known
 

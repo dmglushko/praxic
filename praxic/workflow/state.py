@@ -207,6 +207,12 @@ class State:
         if fields:
             self._run(f"UPDATE pool SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?", *fields.values(), pool)
 
+    def check_disputes(self, pool, expected):
+        """Another client can report a conflicting ticket while we hold the claim."""
+        row = self._db.execute("SELECT outcomes FROM pool WHERE name = ?", (pool,)).fetchone()
+        if not row or (_load(row["outcomes"]) or {}).get("disputes", {}) != expected:
+            raise Error(f"Job ownership changed during the poll of {pool}. Try again")
+
     def remember_disputes(self, batch, record, selected, queue):
         """Save every dispute before confirmation, recovery or a later failed poll can interrupt collection."""
         saved = record.outcomes
@@ -218,7 +224,7 @@ class State:
                 saved["disputes"] = current
             else:
                 del saved["disputes"]
-            self.update(batch.name, outcomes=saved)
+            self.update(batch.name, outcomes=saved, check=partial(self.check_disputes, batch.name, previous))
         return saved
 
     def report(self, batch):

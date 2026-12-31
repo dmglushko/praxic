@@ -82,9 +82,13 @@ pool polled before reporting an error in any one of them. Otherwise the next
 `cancel` could stop a job whose other name we already saw. Keep those outcomes
 in `jobs.json` when setting a pool aside so a restored pool remembers them too.
 Keep the other name by job ID, including on machines with nonnumeric tickets.
-When a collector looks before taking the claim, reuse that answer only if
-the disputes are still the same. Otherwise the earlier reply could undo a
-conflict that another machine saw later.
+A preliminary poll can add a dispute in the records without the claim. It cannot
+clear one. After a conflict ask again under the claim, even if a different
+collector has since cleared the dispute. Reconcile the list of tickets before
+updating the worker receipt. Recheck disputes just before cancellation.
+Only suppliers checked together may share a failed Slurm cluster lookup.
+Otherwise an outage while checking one pool could leave another without a
+cluster name after the controller recovered.
 Reject duplicate receipts among active pools on the same machine. A Slurm number
 that never had another name can still be cancelled while nothing answers.
 

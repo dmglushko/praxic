@@ -7,7 +7,7 @@ from contextlib import suppress
 from unittest.mock import patch
 
 from praxic import Error, open_study
-from praxic.workflow import machines, slurm, submission
+from praxic.workflow import machines, slurm, submission, supplies
 from praxic.workflow.batches import Outdated
 from tests.helpers import StudyCase, downgrade
 from tests.machines import on
@@ -103,8 +103,9 @@ class Starting(FollowCase):
         self.copy("a", "one")
         self.patience(0)
         with patch.object(self.study.batches, "register", side_effect=[Outdated] * 4):
-            with self.assertRaisesRegex(Error, "plan.*follow"):
+            with self.assertRaisesRegex(Error, "plan.*follow") as stopped:
                 self.follow("a")
+        self.assertNotIn("Checking again", str(stopped.exception))
         self.assertIn("plan", " ".join(self.lines))
         self.assertFalse(self.jobs())
 
@@ -162,12 +163,15 @@ class Starting(FollowCase):
             if not calls:
                 calls.append(1)
                 raise Outdated
-            self.assertFalse(s.batches.unreported())
+            # The retry knows about this failure. Other readers have no report yet.
+            self.assertIn(pool, s.batches.unreported())
+            s.batches.check_retries({"w0"})
             return register(*args, **kwargs)
 
         with patch.object(s.batches, "register", lose_once):
             result = self.follow(idle_seconds=0)
         self.assertIn("w0", result["failed"])
+        self.assertFalse(s.batches.unreported())
         self.assertEqual(result["ran"], ["ok"])
 
     def test_a_chosen_steps_hidden_inline_value_goes_with_its_operation(self):
@@ -277,10 +281,14 @@ class Receipts(QueueCase):
         self.assertEqual(query.call_count, 1)
 
     def test_a_failed_cluster_lookup_is_shared_by_the_supplier_pools(self):
-        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("scontrol", 10)) as ask:
-            for _ in range(7):
-                self.assertIsNone(slurm.cluster())
-        self.assertEqual(ask.call_count, 1)
+        pool = self.study.submit("mesh")["pool"]
+        roots = {str(i): self.study.batches.path(pool) for i in range(7)}
+        with patch.object(slurm, "_cluster", None), patch.object(
+                subprocess, "run", side_effect=subprocess.TimeoutExpired("scontrol", 10)) as ask:
+            supplies.Suppliers(self.study.home).look(roots)
+            self.assertEqual(ask.call_count, 1)
+            self.assertIsNone(slurm.cluster())
+            self.assertEqual(ask.call_count, 2)
 
 
 class Upgrades(StudyCase):

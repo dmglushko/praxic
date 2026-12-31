@@ -1140,14 +1140,19 @@ On 31 December 2026 we found that an unrelated edit could restart every submissi
 Compare the work again at reservation, including waits, repeated work, decisions
 and the tickets a job needs. Keep the prepared requests when the work is the same.
 A follower uses its usual pause and ten-minute limit if the plan keeps changing.
-Carry conflicting job names from the first look into the claim even when a new
-poll fails. Keep them in the receipt that workers read as submission finishes.
+For a tag condition, compare what it selects now. For a follower, also check
+whether someone just reserved the same work under a different name. Give a
+new attempt its own folder because a network filesystem can keep the old one.
+Record a conflicting job name as soon as the first look ends. Waiting for the
+claim lost this evidence when the caller got `Busy` and the queue then went down.
+The preliminary poll can never clear the dispute or overwrite a newer worker receipt.
+The collector reconciles that receipt under the claim.
 Check for old work again with older writers excluded before publishing the first
 change. Revisit these checks if a machine can reserve a job without a ticket.
 
 It costs one small file per change, which takes 4 KB on most disks. A `run` of a single command
 makes 4 changes: reserve the operation, take the claim, import the result, and archive the pool
-together with giving the claim back. Looking for news, and calls that are refused, make none. After 5000 changes on a
+together with giving the claim back. An ordinary look or refusal makes none. A new job dispute counts even on refusal. After 5000 changes on a
 local disk, a change took 15 ms instead of 12, and opening the study 7 ms instead of 3.
 
 **We keep all numbers for now, but the files could be packed later.** They are in folders of 1000, and a

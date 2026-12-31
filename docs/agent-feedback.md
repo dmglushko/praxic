@@ -2,6 +2,13 @@
 
 ## Integration checks, 31 December 2026
 
+In a second review, a short queue outage let a later command cancel a job
+on a different cluster. A busy collector also forgot a conflicting job name.
+The implementation agent reproduced both with stand-ins, then checked recovery
+and cancellation from separate processes. Tests also caught stale tag selections,
+equivalent work under a different name, a retry that needed no new job and
+reports that counted unfinished work as read without showing it.
+
 Reviewers found that edits could starve a submission and that a queue outage
 could erase a conflicting job name. The implementation agent reproduced both
 between planning and reservation and between a preliminary poll and collection.
