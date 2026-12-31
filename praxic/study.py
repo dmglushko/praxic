@@ -737,7 +737,8 @@ class Study(Graph):
         """
         running = {op["name"] for op in plan["run"]}
         held = self.batches.holding(self.records.ops)
-        tasks, reuse, same, asked, repeated, makes, needs, awaits = [], {}, {}, {}, {}, set(), {}, {}
+        tasks, reuse, same, asked, repeated, makes, needs, awaits = [], {}, {}, {}, {}, {}, {}, {}
+        again = dict.fromkeys(plan["fresh"], "itself")  # what is repeated, and what gets new inputs from that
         twins, links = _Twins(), Links(self)
         for op in plan["run"]:
             spec, own = self.spec_of(op), self.own_names(op)
@@ -754,7 +755,7 @@ class Study(Graph):
                 source = links.maker(row["name"])
                 if source and source["name"] in running:
                     maker = source["name"]
-                    makers[port] = maker, source["port"], maker in plan["fresh"]
+                    makers[port] = maker, source["port"], again.get(maker)
                     if maker in held:
                         ref = {"task": supplies.wait(row["name"])}
                         awaits[ref["task"]] = makers[port]
@@ -776,12 +777,14 @@ class Study(Graph):
                     values[port] = {**ref, "name": row["name"]}
                 counted[port] = {**ref, "name": own.get(port)}
             recipe, needs[op["name"]] = self.recipe(op), {maker for maker, _, _ in makers.values()}
+            if needs[op["name"]] & again.keys():
+                again.setdefault(op["name"], "inputs")
             if op["name"] in held:
                 asked[op["name"]] = {"recipe": recipe, "inputs": counted, "ignored": sorted(ignored),
                                      "wanted": wanted, "fresh": op["name"] in plan["fresh"],
                                      "data": op["inputs"], "makers": makers}
                 continue
-            makes.update(op["outputs"].values())
+            makes.update(dict.fromkeys(op["outputs"].values(), op["name"]))
             if op["name"] not in plan["fresh"] and (twin := twins.find(recipe, counted, frozenset(ignored))):
                 same[op["name"]] = {"of": twin, "wanted": wanted, "inputs": counted,
                                     "declaration": self._attempt_basis(op),
@@ -828,6 +831,7 @@ class Study(Graph):
                 priority[parent] = min(rank, priority.get(parent, rank))
         tasks.sort(key=lambda t: priority[t["name"]])
         order = [op["name"] for op in plan["run"] if op["name"] not in asked]
+        makes = {data: same[name]["of"] if name in same else name for data, name in makes.items()}
         return Commands(order, tasks, reuse, same, asked, needs=needs, awaits=awaits, repeated=repeated, makes=makes)
 
     def _commands(self, plan, targets):
@@ -869,16 +873,20 @@ class Study(Graph):
     def _pass_on(self, report, batch, commands):
         """Tell the work that waits elsewhere about a new batch, and say what will use it."""
         self.batches.redirect(self._present)
-        if not commands.fed:
-            return
-        if feeds := self.batches.feeds(batch, commands.fed):
+        fed = self.batches.fed(batch, commands)
+        if feeds := [name for name in commands.elsewhere if fed.get(name)]:
             report["feeds"] = feeds
         # A worker gave up as we looked, or we cannot see what it wrote.
-        if missed := [name for name in commands.fed if name not in feeds]:
+        if missed := [name for name in fed if not fed[name]]:
             report["unreached"] = missed
+            where = sorted({batch for _, batch in self.batches.holding(missed).values()})
             report.setdefault("warnings", []).append(
                 f"{', '.join(missed)} needs this new work but will not use it as things are. Collect batch "
-                f"{', '.join(sorted({commands.elsewhere[n] for n in missed}))} to see why, then submit it again")
+                f"{', '.join(where)} to see why, then submit it again")
+        if early := self.batches.early(batch):
+            report.setdefault("warnings", []).append(
+                f"The jobs of {', '.join(early)} were held back for earlier work, not for this. If they start first, "
+                "they wait within their time limit. To avoid that, cancel them and submit their work again")
 
     def _amount(self, op, port):
         """A resource whose amount is one of the inputs."""
@@ -1037,6 +1045,10 @@ class Study(Graph):
                 report["work_files"] = {k: v for k, v in report["work_files"].items() if k in commands.order}
                 batch = self.home / "batches" / "<POOL>"
                 _, condition = self._condition(batch, commands, profiles)
+                try:
+                    self.batches.require_startable(batch.name, commands)
+                except Error as exc:
+                    report.setdefault("warnings", []).append(f"This would be refused as things are. {exc}")
                 report["requests"], _ = slurm.requests(
                     batch, commands.tasks, profiles=profiles, automatic=workers is None,
                     after=condition)
@@ -1157,9 +1169,7 @@ class Study(Graph):
             if twin := manifest["twins"].get(name):
                 if twin["of"] in runs:
                     run, made = runs[twin["of"]]
-                    report["reused"] += self._bind_all(
-                        name, run, {p: made[p] for p in twin["wanted"]}
-                    )
+                    report["reused"] += self._bind_all(name, run, made, twin["wanted"])
                 else:
                     kind = "blocked" if twin["of"] in results else "unfinished"
                     report[kind].append(name)
@@ -1177,16 +1187,15 @@ class Study(Graph):
                 report["failed"][name] = {k: result[k] for k in ("error", "log") if result.get(k)}
                 report.setdefault("work_files", {})[name] = task["names"]
             else:
-                made = result["outputs"]
+                made, asked = result["outputs"], None
                 if result["status"] == "reused":
-                    run = result["run"]
-                    made = {p: d for p, d in made.items() if p in task["wanted"]}
+                    run, asked = result["run"], task["wanted"]
                 else:
                     run = self.record(
                         task["recipe"], result["inputs"], result["outputs"], result["facts"],
                         origin=f"{batch.name}/{name}", finished=result["finished"],
                     )
-                bound = self._bind_all(name, run, made)
+                bound = self._bind_all(name, run, made, asked)
                 if result["status"] == "ran":
                     report["ran"].append(name)
                 elif bound:
@@ -1195,10 +1204,11 @@ class Study(Graph):
         self._warn_gpu_reuse(report, manifest.get("partition"), report["reused"])
         return report
 
-    def _bind_all(self, name, run, made):
+    def _bind_all(self, name, run, made, asked=None):
         """Point results at a run, unless they already have one that fits better.
 
         Returns the names pointing there, including ones bound by an earlier poll.
+        If the run belongs to something else, outputs that were not ``asked`` for only get it if it fits.
         The operation may have been changed or removed since the batch started.
         """
         op = self.records.ops.get(name)
@@ -1209,7 +1219,8 @@ class Study(Graph):
             return []  # it would have been reused, but someone cleaned it away meanwhile
         for port, out in op["outputs"].items():
             old = self.run_of(out)
-            if port not in made:
+            if port not in made or (
+                    asked is not None and port not in asked and self.differences(out, op, new, links)):
                 continue
             if old and old["id"] == run:
                 bound.append(out)

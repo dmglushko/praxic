@@ -56,13 +56,6 @@ def sign_off(pool):
 
 
 class Places(Base):
-    def settle(self, pool):
-        """What a worker of this pool would write down after a few looks."""
-        log, suppliers = self.log(pool), supplies.Suppliers(self.study.home, ask=slurm.Scheduler)
-        for _ in range(3):
-            supplies.settle(log, suppliers)
-        return log.made
-
     def two_outputs(self, script="echo a {n:value} > {a}; echo b > {b}"):
         s = self.study
         s.template("pair", ["sh", "-c", script], outputs=["a", "b"])
@@ -353,7 +346,7 @@ class MixedPlaces(MixedCase):
         (self.home / "queue").write_text("2 RUNNING\n3 PENDING\n")
         self.script("sacct", "echo '1|job|NODE_FAIL'")
         HiddenResults(self, lambda path: path == folder / "results" / str(index))
-        self.assertEqual(Places.settle(self, b), {})
+        self.assertEqual(Base.settle(self, b), {})
 
     log = QueueCase.log
 

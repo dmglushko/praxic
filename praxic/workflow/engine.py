@@ -35,7 +35,7 @@ from ..store import Blobs, Error, argument, digest, dumps, hash_file
 from . import runner
 
 HOLE = re.compile(r"\{([^{}\s]+)\}")  # {input:path}, {input:value}, {output}, ... in a command
-BATCH_FORMAT = 9
+BATCH_FORMAT = 10
 LEASE = 60  # seconds without a heartbeat before others take over
 POLL = 0.5  # seconds between checks for other workers' results and claims
 DEAD = ("failed", "blocked", "unfinished")  # an input with this outcome will not come
@@ -195,6 +195,8 @@ def _manifest(batch, manifest):
     if manifest.get("format") != BATCH_FORMAT:
         raise BatchFormatError(f"Praxic reads batches of format {BATCH_FORMAT}, but {Path(batch).name} has "
                     f"{manifest.get('format', 'none')}. Collect it with the version that submitted it")
+    if not isinstance(manifest["awaits"], dict):
+        raise Error(f"Invalid waits in the manifest of {Path(batch).name}")
     tasks = manifest.pop("commands")
     return {**manifest, "tasks": {t["name"]: t for t in tasks}}
 

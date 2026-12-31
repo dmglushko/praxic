@@ -287,7 +287,7 @@ Use the planner and existing reservations to recognize a repeat. Request
 keys and receipts would add another lifetime to manage. A new measurement
 after collection needs an explicit fresh request or changed inputs. A child
 can be added before its parent finishes since
-[R64](../../docs/decisions.md#r64-work-waits-for-an-operation-not-for-one-attempt-2026-12-30).
+[R64](../../docs/decisions.md#r64-work-waits-for-a-data-item-not-for-one-attempt-2026-12-30).
 Revisit if workflows need to grow without a client.
 
 Default to zero idle seconds to avoid charging unattended studies for

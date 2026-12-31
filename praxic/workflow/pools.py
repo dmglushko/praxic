@@ -172,6 +172,7 @@ class Pool:
                 self.changes["jobs"] = self.ids
                 self.pending = None
         self.slots = []
+        self.left = set()  # those whose worker is certainly done, although its job may be unclear
         remembered = {}
         count = len(self.sizes) or 1
         if self.owner:
@@ -185,8 +186,11 @@ class Pool:
             else:
                 queued, terminal, unknown = None, "launcher ended" if ended else None, None
             processes = self._processes(i, collecting)
-            if not self.known and (processes["left"] or processes["gone"]):
-                unknown = None  # a slot starts once, and this worker is done
+            if processes["left"] or processes["gone"]:  # a slot starts once, and this worker is done
+                if not self.known:
+                    unknown = None
+                if not processes["here"] and not self.problem:
+                    self.left.add(i)
             decision = _decide(**processes, queued=queued, terminal=terminal, confirmed=self.confirmed,
                                accounting=self.jobs.get(job),
                                polled=scheduler is not None,

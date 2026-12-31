@@ -31,6 +31,10 @@ def data_of(wait):
     return wait.removeprefix("data ")
 
 
+def is_wait(name):
+    return bool(name) and name.startswith("data ")
+
+
 class Makers:
     """What gives each data item now, as the graph and the reservations say."""
 
@@ -57,16 +61,17 @@ class Makers:
 
         ``now`` is the (digest, operation, port) that the graph has for its data, if any, and ``answer`` what is
         certain about the present place. ``circular`` says whether a place itself waits for this, and ``gone``
-        whether there is no such pool any more.
+        whether there is no such pool any more. A wait of work that was submitted with a repeat is ``fresh``:
+        "itself" if its data was to be made again, "inputs" if only something above it was.
         """
-        keep = {"fresh": True} if at.get("fresh") else {}
+        keep = {"fresh": at["fresh"]} if at.get("fresh") else {}
         if now:
             digest, operation, port = now
             # A value that is there comes first. A repeat may fail, and nobody should
             # wait for it, except work that was asked for together with that repeat.
             if digest and digest in (at.get("digest"), (answer or {}).get("digest")):
                 return None
-            if digest and not keep:
+            if digest and not (keep and operation):  # nobody can repeat a value that you set
                 return {"operation": operation or at["operation"], "digest": digest}
             place = self.place(operation, port)
             if place and not circular(place):
@@ -282,9 +287,9 @@ class Crew:
         view = pools.Pool(root, self.manifest, self.departed, slurm.announced(root))
         if view.ids != self.ids:
             self.ids, self.next_query = view.ids, _NEVER
-        # A worker that signed off does nothing more, whatever Slurm says about its job, or if it says nothing.
+        # A worker that signed off does nothing more, whatever Slurm says about its job, if it says anything.
         ended = {i for queue in ([None, self.queue] if self.queue else [None])
-                 for i, slot in enumerate(view.resolve(queue).slots) if slot.lifetime == "ended"}
+                 for i, slot in enumerate(view.resolve(queue).slots) if slot.lifetime == "ended" or i in view.left}
         self.over = len(ended) == len(view.slots)
         if not view.owner:
             self.sizes = [size for i, size in enumerate(view.sizes) if i not in ended and i not in self.departed]
@@ -435,7 +440,7 @@ def outcome(at, found):
         return _nothing(at, status, f"{name} did not run in batch {batch}, because {cause} did not finish", cause)
     if status == "unfinished":
         return _nothing(at, status, f"{found['why']} before {name} finished" if "why" in found else found["error"])
-    if status == "reused" and at.get("fresh"):
+    if status == "reused" and at.get("fresh") == "itself":  # after "inputs", they turned out to be the same
         return _nothing(at, "unfinished", f"Batch {batch} took an earlier result for {name}, "
                                           "but this work was submitted for a new one")
     if at["output"] not in found["outputs"]:

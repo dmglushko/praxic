@@ -680,11 +680,11 @@ writing it as a string, which would look like text from the result.
 This is about a file format, not a reason to doubt an answer, so the user agreed to
 take it out of `doubts-are-shown`. Its tests are now unit tests.
 
-## R64. Work waits for an operation, not for one attempt (2026-12-30)
+## R64. Work waits for a data item, not for one attempt (2026-12-30)
 
 Agents know the next solve while the mesh is still computed, and asked twice to
 start it. This is the promise `build-on-unfinished-work`. A new batch now records which
-operations it needs from others. Its workers read the result from the files of the other batch, so
+data it needs from others. Its workers read the result from the files of the other batch, so
 nobody has to be present. Clients point an open wait at a newer attempt or at a value that the
 graph already has, so a correction is not hidden behind the first failure.
 
@@ -706,7 +706,12 @@ graph already has, so a correction is not hidden behind the first failure.
 - A present result is used even while somebody repeats it, with a warning. The repeat may
   fail, and nobody should wait for what is already there. This also holds for work that
   waits already. To build on a repeat, name both in one step. The wait then remembers that, and
-  the old value never replaces the repeat, not even if it fails.
+  the old value never replaces the repeat, not even if it fails. This also counts for every step
+  between the two. Such a step may still reuse its own earlier run if the repeat gives the same bytes.
+- One search answers whether something can ever happen. It follows commands, waits and the start
+  conditions of jobs together. With one check for commands and another for jobs, a wait could move to a job
+  that started only after its own. If a move would close such a circle, the wait stays
+  where it is and gives up with its dead supplier.
 - A report says that held work uses a correction only after reading that in its log. The plan alone cannot
   know: a worker can give up at the same moment.
 - Slurm jobs that can do nothing yet wait in the queue for the jobs of the other pool.
@@ -714,6 +719,8 @@ graph already has, so a correction is not hidden behind the first failure.
 
 We rejected:
 
+- **Waiting for data that nobody computes yet.** There would be no job for Slurm to wait for,
+  so the waiting job would start and hold its allocation for something that may never be submitted.
 - **Keeping the next step as an intention that a client submits later.** It needs
   somebody to poll, which is the wait we wanted to remove.
 - **Tying the child to one attempt.** It is simpler, but a corrected mesh would not reach

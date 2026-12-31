@@ -421,8 +421,11 @@ The second report lists the operation and its batch under `awaits`.
   that has the rest, and `feeds` lists what will use the new results. `run` then exits with `1`, because your
   target is not done yet. In Python `succeeded` is about the work of this batch and can be
   true here. Look at `current` and `elsewhere` to see whether the target is done.
-  If the waiting batch gave up at the same moment, its work is under `unreached` and the
+  If the waiting batch gave up an input at the same moment, its work is under `unreached` and the
   command exits with `1`. Collect that batch and submit the target again.
+  Jobs in the queue were only held back until the failed attempt ended. They can now start before the
+  correction is done and then wait inside their walltime. A warning names them. If the correction
+  takes long, cancel them and submit their work again.
 - **If you change an input** after its run began, work that waits for it still uses
   the old value unless a newer run takes over first. `check` then says that the
   result is not current. New work on the changed input is refused until the old
@@ -430,7 +433,8 @@ The second report lists the operation and its batch under `awaits`.
 - An input that has a usable result is not waited for, even if somebody repeats
   it with `--fresh`. A warning says so. To build on the repeat, name both in one step:
   `praxic submit mesh solution --fresh` runs the mesh again and then the solution. This also
-  works while the mesh is already being repeated. If the repeat fails, the solution is `blocked`.
+  works while the mesh is already being repeated, and for steps between the two that you do not
+  name. If the repeat fails, the solution is `blocked`.
 - **Slurm jobs** that could do nothing yet stay in the queue with
   `--dependency=afterany` on the jobs they need, so that waiting costs no
   allocation. If that pool has an idle time, they only wait for its jobs to start. See the

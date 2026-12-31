@@ -90,7 +90,8 @@ for results. An earlier poll leaves out a result while the entry that it depends
 pool, because a pool can go on for work that waits for us. A command will never get a result if
 its pool ended, or if no worker that is left there can run it or something it needs. A worker reads the
 files of the other pool twice a second and looks at its workers every five seconds. One that signed off
-is done, whatever Slurm says and even if Slurm does not answer. If a job
+is done, whatever Slurm says, even if Slurm does not answer or the reply to its submission was lost. Only archiving
+and releasing the pool still need certainty about the job itself. If a job
 gives no sign of life, the worker asks Slurm at once, then after 5, 10, 20 and 40 seconds and
 later once per lease. One question covers all silent pools, and one entry gives up all inputs that
 are lost. Before a worker gives up, an exclusive probe always makes sure that the result which shows the loss
@@ -103,10 +104,13 @@ a client compares each open wait with the graph. If the graph has a fitting valu
 wait gets it. Otherwise it follows the data to the batch that makes it now, also if the operation has another
 name or port there or was split. Two things limit this. Work that was submitted together with a repeat
 carries `fresh` in its waits. Those never take a value that was there before, so if the repeat fails, the work
-does too. And a wait never moves to a command that itself waits for it. If a worker adds an entry at the same time,
+does too. `fresh` is `itself` if the data was to be made again, and `inputs` if only something above it was. The
+latter also accepts a command that found its inputs unchanged and reused its run. And a wait never moves to
+something that can only happen after it. If a worker adds an entry at the same time,
 the client reads it and tries again. All this is derived from the present state, so the next client makes up for
-one that died. `feeds` in a report comes from the logs afterwards: it lists held work that now
-leads to the new batch. Work that should but does not is in `unreached`.
+one that died. The report comes from the logs afterwards. Every input on the way from held work to the new
+batch counts, also those that arrived or were given up meanwhile. `feeds` lists the work that uses the new batch for all
+that it makes, and `unreached` the work that needs it but lost an input or took it from elsewhere.
 
 The recorded run has the value that was used, so the graph decides whether the result is current. Collection
 imports what a batch used before the batch itself, including outputs that
@@ -114,8 +118,8 @@ the other batch was not asked for. The result of that supplier must exist, so if
 probes for it. It releases nothing in the other pool.
 
 The manifest of a Slurm pool says under `after` whether its jobs wait for the end or only for
-the start of other pools. Before new work is registered, a search through these and all open waits
-makes sure that no job starts only after work which waits for it.
+the start of other pools. `Batches._needs` says what must happen before a command, a wait, or the start or end of
+a pool. New work and redirects both search it, so that nothing waits for something that can only happen later.
 
 ### Files of a pool
 

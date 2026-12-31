@@ -145,12 +145,13 @@ limits on CPUs, memory and concurrent jobs per user.
     `--extra=--dependency=...`. If the inputs come from several pools, the job waits for all of
     them, even if some commands need only one.
   - A job that has started waits inside its walltime. If that runs out, collect
-    and submit again. This happens after a local run, or if a correction is submitted
-    once the job no longer waits in the queue.
+    and submit again. This happens after a local run, and after any correction: a job in the
+    queue was only held back until the failed attempt ended, and Praxic does not change the conditions of
+    submitted jobs. A warning names these pools.
   - If you change an operation while an earlier version of it runs, you cannot start
     work on the new version. Cancel the old one or wait for it.
-  - `add` refuses work that would keep jobs waiting for each other, because the jobs of
-    another pool start only after this pool. Use `submit` for it.
+  - Work that would keep jobs waiting for each other is refused, because the jobs of
+    another pool start only after this work or its pool. For `add`, a new pool often helps.
   - If a scheduler or host cannot say whether the other pool ended, the wait goes on,
     and `status` shows for what. Collect that pool to resolve it. Compute nodes without `squeue`
     and `sacct` only notice workers that signed off and jobs whose end a client has already seen.

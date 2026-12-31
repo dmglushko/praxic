@@ -26,6 +26,13 @@ class Base(QueueCase):
         self.assertEqual(worker.wait(limit), 0)
         return time.monotonic() - start
 
+    def settle(self, pool):
+        """What a worker of this pool would write down after a few looks."""
+        log, suppliers = self.log(pool), supplies.Suppliers(self.study.home, ask=slurm.Scheduler)
+        for _ in range(3):
+            supplies.settle(log, suppliers)
+        return log.made
+
 
 class Waits(Base):
     def test_a_repeat_does_not_take_a_finished_input_away(self):
