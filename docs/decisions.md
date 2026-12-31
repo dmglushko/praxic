@@ -419,7 +419,7 @@ only the version that wrote them can read them.
 Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30). It keeps the
 pools of format 11, so open pools of that format carry over.
 
-Format 13 (2026-12-31) adds the record of [what imports brought](#r66-a-part-of-a-study-is-a-study-2026-12-30).
+Format 13 (2026-12-31) adds the record of [what imports brought](#r67-a-part-of-a-study-is-a-study-2026-12-30).
 Pools and tags carry over.
 
 ## R37. Leave bare names free for a program's directories (2026-12-28)
@@ -759,7 +759,7 @@ then skip familiar assumptions.
 We rejected leaving out everything behind a hidden step, because one tag could then hide a
 doubtful input. Revisit `affects` if hidden dead ends make its answers too long to read.
 
-## R66. A part of a study is a study (2026-12-30)
+## R67. A part of a study is a study (2026-12-30)
 
 `praxic extract FOLDER RESULTS...` writes results and everything they rest on as an
 ordinary study with the same names. Checking, continuing and importing it need
