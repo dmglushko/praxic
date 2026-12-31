@@ -1154,9 +1154,11 @@ On 31 December 2026 we found that an unrelated edit could restart every submissi
 Compare the work again at reservation, including waits, repeated work, decisions
 and the tickets a job needs. Keep the prepared requests when the work is the same.
 A follower uses its usual pause and ten-minute limit if the plan keeps changing.
-For a tag condition, compare what it selects now. Keep the state that selected
-each target once a run starts. Otherwise making a decision current can prevent
-its steps from running at all. Count reuse against the original selection too.
+For `run`, `submit` and `add`, keep the first state of each item for the whole call.
+Recheck names, tags and hiding at every reservation. Selecting on the state
+after a retry could skip the steps of a decision we had just made current,
+or start steps the caller excluded. Keep committed reuse and choices in the
+report even when the reservation that followed them needs another attempt.
 For a follower, also check
 whether someone just reserved the same work under a different name. Give a
 new attempt its own folder because a network filesystem can keep the old one.

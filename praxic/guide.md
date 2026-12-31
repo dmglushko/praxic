@@ -956,11 +956,10 @@ over a shared filesystem with hard links, such as NFS or Lustre.
 - A change that another machine overtook is made again on the new state, or refused
   as a whole. Only `with study.edit():` blocks need your help: catch
   `praxic.Conflict` and run the block again.
-- `run`, `submit` and `add` check the source files and evaluate `--select` again
-  before the first reservation. The report counts what that attempt selected,
-  including results it made current by reuse. If a decision matches `final and stale`, `run` follows its steps
-  even after the decision becomes current. Later rounds keep those targets,
-  but an edit can still hide one or take its tag away.
+- In `run`, `submit` and `add`, a state word in `--select` means the state when
+  this call first saw the item, so `final and stale` still asks for the steps
+  of a decision the call just made current. Before each reservation Praxic
+  checks the source files, names, tags and hiding again, including newly tagged data.
   If the plan keeps changing, they stop after ten attempts. Unrelated edits do not restart
   preparation. `follow` explains when the plan changes, pauses until the next
   check and gives up after ten minutes without progress.

@@ -56,11 +56,13 @@ A new view or action needs both, and gets
 `--select` and `--include-hidden` in `cli.py` from the shared `choose` arguments. The words for
 states are `Study.WORDS`. A new state or outcome joins them, and then no tag can have that name.
 
-`run` and `submit` choose again after collecting finished work, because that can
-change states. `follow` chooses once when it starts so that the targets identify
-its pools. After reserving the first round, `run` keeps the selected names
-and the state words that matched them. It checks later tag edits on those
-targets without selecting new ones. Without names or a condition they look at the whole graph again.
+`_Request` keeps the first state words of each item for one call of `run`, `submit`
+or `add`, even for items whose tags do not yet match. Each reservation checks
+the whole condition again with those states and current names and tags, including
+hidden matches. A retry keeps committed reuse and choices, but only the successful
+reservation tells us what waits. `follow` chooses once when it starts so that
+the targets identify its pools. Without names or a condition the commands look
+at the whole graph again.
 
 ## Planning and reuse
 
@@ -343,7 +345,7 @@ What can still change while preparing a pool or an addition?
 
 | What was prepared | What the client checks before acting |
 | --- | --- |
-| Targets | Before the first reservation, evaluate `--select` again for `run`, `submit` and `add`. Check before binding reused results and compare with the selection after binding. Explicit names and the initial selection of `follow` are the caller's targets. With no targets, use the visible work in the current graph. |
+| Targets | For `run`, `submit` and `add`, check `--select` before binding reused results and at each reservation. Explicit names and the initial selection of `follow` are the caller's targets. With no targets, use the visible work in the current graph. |
 | Source files and stored copies | Check source digests again and reject the plan after any removal. |
 | Decisions, repeats, reuse and commands | If inputs or records changed, compare the new goals, choices, runs and prepared commands, including resources, twins and waits. A follower also checks whether another operation now holds equivalent work. |
 | Suppliers | Recheck any proposed queue dependency against the supplier, its machine, slots and undisputed tickets. Without a queue dependency, workers can wait themselves. |

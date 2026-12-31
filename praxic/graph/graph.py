@@ -401,9 +401,19 @@ class Graph:
 
         Decides with what is cheap to know first: names and tags, stored inputs, files, then freshness.
         """
-        # A run can keep the state words that selected a decision while still checking its tags.
         records, known = self.records, {}
-        words = {} if words is None else words
+
+        def observe(candidates):
+            if new := [n for n in candidates if n not in words]:
+                states = self._observed(new, links)
+                words.update((n, _words(states[n])) for n in new)
+
+        has_state = any(term.value in self.WORDS for term in condition.terms("word"))
+        if words is None:
+            words = {}
+        elif has_state:
+            # Even data without a matching tag can acquire it before the next reservation.
+            observe(names)
         patterns = {term: _pattern(term.value, self) for term in condition.terms("name")}
         step = 0
 
@@ -431,17 +441,16 @@ class Graph:
 
         answers, todo = {}, names
         for step in range(4):
-            if step == 3 and (unknown := [n for n in todo if n not in words]):
-                words |= {n: _words(entry) for n, entry in self._observed(unknown, links).items()}
+            if step == 3:
+                observe(todo)
             for name in todo:
                 maker = records.makers.get(name, (None,))[0]
                 answers[name] = decide(condition.tree, truth)
             todo = [n for n in todo if answers[n] is None]
         found, by = [n for n in names if answers[n]], {}
         hiding = [n for n in found if self._hiding(n)]
-        if unknown := [n for n in hiding if n not in words]:
-            if any(term.value in self.WORDS for term in condition.terms("word")):
-                words |= {n: _words(entry) for n, entry in self._observed(unknown, links).items()}
+        if has_state:
+            observe(hiding)
         for name in hiding:
             maker = records.makers.get(name, (None,))[0]
             by[name] = asked(condition.tree, truth)

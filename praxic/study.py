@@ -8,7 +8,6 @@ import shlex
 import shutil
 import time
 from contextlib import contextmanager
-from copy import deepcopy
 from functools import partial, wraps
 from graphlib import TopologicalSorter
 from pathlib import PurePosixPath
@@ -763,9 +762,9 @@ class Study(Graph):
         made = [d for op in plan["run"] if op["name"] in self.records.ops for d in op["outputs"].values()]
         return self._mention(report, aim, [d for d in (*made, *plan["reused"]) if self._find(d)])
 
-    def _work(self, targets, select, include_hidden):
+    def _work(self, targets, select, include_hidden, *, words=None):
         """What to bring up to date. Without names or a condition only results of commands count."""
-        aim = self._aim(targets, select, include_hidden, acting=True)
+        aim = self._aim(targets, select, include_hidden, acting=True, words=words)
         return self._only(aim, {d for op in self.operations("execute") for d in op["outputs"].values()})
 
     @staticmethod
@@ -1046,7 +1045,7 @@ class Study(Graph):
         return (self.records.loads != plan["state"][0] or
                 any(self.digest_of(self.records.data[k]) != key for k, key in plan["sources"].items()))
 
-    def _plan_and_reuse(self, aim, *, before=None, choose=None, **options):
+    def _plan_and_reuse(self, aim, *, before=None, request=None, **options):
         """Make a plan and point results at the runs it found, all for one state of the graph.
 
         A decision that turns out to be known already is followed at once, and
@@ -1064,14 +1063,10 @@ class Study(Graph):
             if current is not plan and current["reused"] and current["run"]:
                 if self._tasks(current, dry_run=True) != checked:
                     raise Outdated
-            # A tag may have changed during sizing. Check before our own bindings change the state.
-            if choose and current["reused"] and choose() != aim:
-                raise Outdated
-            result = self._reuse(current, aim, options)
-            if choose:
-                # A result we just made current still counts as selected and reused.
-                result["select"] = choose, choose() if result["reused"] or result["chosen"] else aim
-            return result
+            # A tag may have changed during sizing. Check before binding or following a decision.
+            if request and (current["reused"] or current["inspected"]):
+                request.check(aim)
+            return self._reuse(current, aim, options)
 
         return self.records.repeat(work, partial(self.records.edit, ask=True, unclaimed=True))
 
@@ -1146,7 +1141,7 @@ class Study(Graph):
             if plan is None:
                 plan = self._plan_and_reuse(aim, failed=failed | fails.keys(),
                                             pending={*pending, *waits}, **options)
-            told(plan)
+                told(plan)
             try:
                 commands = self._tasks(plan)
                 more = known.among(commands.tasks, commands.twins)
@@ -1414,58 +1409,43 @@ class Study(Graph):
         """
         _check_idle(idle_seconds)
         engine.check_launcher(cores, memory)
-        warnings = self._look_first(lambda: self._settle_batches(self._work(targets, select, include_hidden)))
-        aim = self._work(targets, select, include_hidden) if select is None else None
-        report = _Rounds(warnings)
-        words, selected = {}, None
-
-        def choose(*, preparing=False):
-            # Once work has started, keep the original targets and their state at selection.
-            # A later edit can still hide a target or take its tag away.
-            if preparing and selected is None:
-                words.clear()
-            return self._aim(targets, select, include_hidden, acting=True, among=selected,
-                             words=words if preparing or selected is not None else None)
-
+        report = _Rounds(self, targets, select, include_hidden)
+        if warnings := self._look_first(lambda: self._settle_batches(report.aim())):
+            report.report["warnings"] = warnings
         while True:
-            options = dict(fresh=fresh, repeated=report.tried, failed=report.lost)
-
-            previous = report.report
-
-            def prepare(options=options, previous=previous):
-                nonlocal aim
-                if select is not None:
-                    aim = choose(preparing=True)
-                # Only a successful reservation can tell us what this round waits for.
-                report.report = deepcopy(previous)
-                plan = self._plan_and_reuse(aim, choose=choose if aim.chosen else None, **options)
+            def prepare():
+                aim = report.aim()
+                options = dict(fresh=fresh, repeated=report.tried, failed=report.lost, request=report)
+                plan = self._plan_and_reuse(aim, **options)
+                report.remember(plan)
                 self._restore_inputs(aim)
-                work = self._new_work(aim, self._known_failures(report.lost), plan=plan, told=report.plan, **options)
-                if aim.chosen and work.plan is not plan:
-                    work.plan["select"] = plan["select"]
+                work = self._new_work(aim, self._known_failures(report.lost), plan=plan, told=report.remember, **options)
                 plan = work.plan
-                report.same(work.fails)
+                # A failed reservation can leave real bindings, but no waits or blocked commands.
+                details = {}
                 if plan["run"]:
                     # Waiting for additions would only delay the steps that a decision asks for.
                     decides = plan["undecided"] or any(self.spec_of(op).get("chooses") for op in plan["run"])
                     commands = self.batches.join(work.commands, named=bool(targets))
-                    self._say_waits(report.report, commands)
-                    batch = self._new_pool(plan, commands, None, report=report.report,
+                    self._say_waits(details, commands)
+                    batch = self._new_pool(plan, commands, None, report=details,
                                            idle_seconds=0 if decides else idle_seconds)
                     if decides and idle_seconds:
                         report.warn("Did not wait idle_seconds in a round with a decision, because its steps "
                                     "come next. Add work once praxic run is in its last round")
-                    return plan, batch
-                self.records.refresh(now=True)
-                self._check_plan(plan)
-                return plan, None
+                else:
+                    self.records.refresh(now=True)
+                    self._check_plan(plan)
+                    batch = None
+                return work, batch, details
 
             with self.batches.starting():
-                plan, batch = self._look_first(prepare)
+                work, batch, details = self._look_first(prepare)
+                report.reserved(work.fails, details)
+                plan = work.plan
+                aim, _ = plan["asked"]
                 if not batch:
                     break
-                if select is not None and selected is None:
-                    selected = aim.names
                 try:
                     start = time.monotonic()
                     self.batches.local_started = True
@@ -1574,10 +1554,8 @@ class Study(Graph):
         if self.records.removals != plan["state"][1]:
             raise Outdated
         aim, options = plan["asked"]
-        if "select" in plan:
-            choose, expected = plan["select"]
-            if choose() != expected:
-                raise Outdated
+        if request := plan.get("request"):
+            request.check(aim)
         if self._changed_since(plan) or self.records.last != plan["revision"]:
             now = self._plan(aim=aim, **options)
             # Reuse was bound already. A new binding or decision needs another change.
@@ -1682,13 +1660,14 @@ class Study(Graph):
                     after=condition)
             return self._about(report, aim, plan)
 
-        warnings = self._look_first(lambda: self._settle_batches(self._work(targets, select, include_hidden)))
+        request = _Request(self, targets, select, include_hidden)
+        warnings = self._look_first(lambda: self._settle_batches(request.aim()))
 
         def prepare(size):
-            aim = self._work(targets, select, include_hidden)
-            choose = partial(self._work, targets, select, include_hidden) if aim.chosen else None
-            plan = self._plan_and_reuse(aim, fresh=fresh, before=lambda commands: size(commands.tasks), choose=choose)
-            return {**plan, "warnings": warnings, "aim": aim, "named": bool(targets)}
+            aim = request.aim()
+            plan = self._plan_and_reuse(aim, fresh=fresh, before=lambda commands: size(commands.tasks), request=request)
+            request.remember(plan)
+            return {**plan, **request.report, "warnings": warnings, "aim": aim, "named": bool(targets)}
 
         return self._launch(prepare, profiles, adapter, ref, automatic=workers is None, idle_seconds=idle_seconds)
 
@@ -1805,13 +1784,20 @@ class Study(Graph):
         """End idle waiting and additions. Workers finish accepted batches."""
         return self._look_first(lambda: self.batches.close_pool(pool))
 
-    @_batch_change
     def add(self, pool, *targets, fresh=False, select=None, include_hidden=False):
         """Plan another batch for an existing allocation. Never submits a job."""
         if not targets and select is None:
             raise Error("Name the results to add")
+        request = _Request(self, targets, select, include_hidden)
+        return self._look_first(lambda: self._add(pool, request, fresh))
+
+    def _add(self, pool, request, fresh):
         root, parts, capacity = self.batches.open_pool(pool)
-        report, plan, commands = self._plan_addition(root, capacity, parts[root], targets, fresh, select, include_hidden)
+        report, plan, commands = self._plan_addition(root, capacity, parts[root], request, fresh)
+        request.remember(plan)
+        report = {"pool": root.name, "batch": None, "operations": report["operations"],
+                  **request.report, **self._choices_made(plan), **report}
+        self._about(report, plan["asked"][0], {**plan, **request.report})
         if commands is None:
             self.records.refresh(now=True)
             self._check_plan(plan)
@@ -1820,21 +1806,18 @@ class Study(Graph):
         return {**report, "batch": batch, "state": "added"}
 
     @change
-    def _plan_addition(self, root, capacity, manifest, targets, fresh, select, include_hidden):
+    def _plan_addition(self, root, capacity, manifest, request, fresh):
         pool, partition, machine = root.name, manifest.get("partition"), manifest.get("machine")
-        aim = self._work(targets, select, include_hidden)
-        choose = partial(self._work, targets, select, include_hidden) if aim.chosen else None
-        plan = self._plan_and_reuse(aim, fresh=fresh, choose=choose)
+        aim = request.aim()
+        plan = self._plan_and_reuse(aim, fresh=fresh, request=request)
         commands = self._tasks(plan)
-        report = {"pool": pool, "batch": None, "operations": commands.order,
-                  "reused": sorted(plan["reused"]), "unchanged": plan["unchanged"], **self._choices_made(plan)}
+        report = {"operations": commands.order}
         self._warn_gpu_reuse(report, partition, machine, (k for k in plan["goals"] if k in plan["available"]))
-        self._about(report, aim, plan)
         requested = [name for k in plan["goals"] if (name := self.producer(k)["name"]) in commands.asked]
         if not commands.order and requested:
             if queued := self.batches.queued_in(root, commands, requested):
                 return {**report, "operations": sorted(commands.asked), "batch": queued, "state": "already queued"}, plan, None
-        commands = self.batches.join(commands, named=bool(targets))
+        commands = self.batches.join(commands, named=bool(request.targets))
         self._restore_inputs(aim)
         if not commands.order:
             return {**report, "state": "not queued" if plan["not_chosen"] or plan["not_followed"] else "current"}, plan, None
@@ -2669,23 +2652,52 @@ class _Work(NamedTuple):
     fails: dict  # {operation: the one that did the same work and failed}
 
 
-class _Rounds:
-    """One report for a run, which starts another batch whenever a decision asks for more."""
+class _Request:
+    """What one call has already seen and done, across reservations and decision rounds."""
 
-    def __init__(self, warnings):
-        self.report = {"ran": [], "reused": [], "failed": {}, "blocked": [], "unfinished": [], "unchanged": None,
-                       **({"warnings": warnings} if warnings else {})}
-        self.parts = []
-        self.tried, self.lost = set(), set()  # operations of earlier rounds, and those without a result
+    def __init__(self, study, targets, select, include_hidden):
+        self.study, self.targets = study, targets
+        self.select, self.include_hidden = select, include_hidden
+        self.words = {}
+        self.report = {"reused": [], "unchanged": None}
 
-    def plan(self, plan):
+    def aim(self):
+        return self.study._work(self.targets, self.select, self.include_hidden, words=self.words)
+
+    def check(self, aim):
+        if aim.chosen and self.aim() != aim:
+            raise Outdated
+
+    def remember(self, plan):
+        """Only after the edit that bound results and followed decisions has committed."""
+        plan["request"] = self
         self._add(plan, reused=sorted(plan["reused"]))
         if self.report["unchanged"] is None:
             self.report["unchanged"] = plan["unchanged"]
 
-    def same(self, fails):
-        """These would only repeat a command that failed in an earlier round."""
+    def _add(self, part, *, reused):
+        self.report["reused"] = list(dict.fromkeys([*self.report["reused"], *reused]))
+        for name, choice in part.get("chosen", {}).items():
+            self.report.setdefault("chosen", {})[name] = choice
+
+
+class _Rounds(_Request):
+    """One report for a run, which starts another batch whenever a decision asks for more."""
+
+    def __init__(self, study, targets, select, include_hidden):
+        super().__init__(study, targets, select, include_hidden)
+        self.report.update(ran=[], failed={}, blocked=[], unfinished=[])
+        self.parts = []
+        self.tried, self.lost = set(), set()  # operations of earlier rounds, and those without a result
+
+    def reserved(self, fails, details):
+        """Only the successful reservation tells us which steps are blocked or waiting."""
         self.report["blocked"] = list(dict.fromkeys([*self.report["blocked"], *fails]))
+        for warning in details.pop("warnings", ()):
+            self.warn(warning)
+        if waits := details.pop("awaits", None):
+            self.report.setdefault("awaits", {}).update(waits)
+        self.report.update(details)
 
     def warn(self, warning):
         self.report["warnings"] = list(dict.fromkeys([*self.report.get("warnings", ()), warning]))
@@ -2716,11 +2728,6 @@ class _Rounds:
         self.report["at_once"] = max(self.report.get("at_once", 0), at_once)
         self.tried.update(part["operations"])
         self.lost.update(part["failed"], part["blocked"], part["unfinished"])
-
-    def _add(self, part, *, reused):
-        self.report["reused"] = list(dict.fromkeys([*self.report["reused"], *reused]))
-        for name, choice in part.get("chosen", {}).items():
-            self.report.setdefault("chosen", {})[name] = choice
 
 
 def _name_logs(report, archive):

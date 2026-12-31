@@ -80,7 +80,7 @@ class CheckAgain(FollowCase):
         self.assertEqual(set(report["ran"]), {"first", "a", "second", "b"})
         self.assertEqual(self.state("b.out"), "current")
 
-    def test_second_round_checks_tags_but_does_not_pick_up_other_work(self):
+    def test_second_round_checks_removed_hidden_and_new_tags(self):
         s = self.study
         for i in range(4):
             self.decide(f"d{i}", step(f"a{i}", x=i))
@@ -101,8 +101,32 @@ class CheckAgain(FollowCase):
         with patch.object(s.batches, "register", reserve):
             report = s.run(select="go and stale")
         self.assertTrue(changed)
-        self.assertEqual(set(report["ran"]), {"d0", "d1", "d2", "a0"})
+        self.assertEqual(set(report["ran"]), {"d0", "d1", "d2", "a0", "d3", "a3"})
         self.assertEqual(self.state("a0.out"), "current")
+
+    def test_hidden_matches_still_count_after_following_a_decision(self):
+        self.decide("d", step("a", "one"))
+        self.copy("old", "one")
+        self.study.tag("obsolete", "old.out", hide=True)
+        report = self.study.run(select="not current")
+        self.assertEqual(report["ran"], ["d", "a"])
+        self.assertEqual(report["hidden"]["left_out"], 1)
+        self.assertFalse(report["current"])
+
+    def test_a_result_tagged_after_reuse_keeps_its_first_state(self):
+        self.decide("d", step("a", "one"))
+        self.study.run("d.next")
+        self.says("d", step("b", x=5))
+        self.study.run("d.next")
+        self.says("d", step("a", "one"))
+        self.study.value("one", 7)
+        self.copy("w", "d.next")
+        self.study.tag("paper", "w.out")
+        self.before_reservation(lambda other: other.tag("paper", "d.next"))
+        report = self.study.run(select="paper and stale")
+        self.assertEqual(report["selected"], 2)
+        self.assertEqual(report["reused"], ["d.next"])
+        self.assertCountEqual(report["ran"], ["a", "w"])
 
     def test_selection_counts_reuse_before_it_changes_the_state(self):
         s = self.study

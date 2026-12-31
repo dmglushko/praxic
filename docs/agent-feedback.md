@@ -2,6 +2,11 @@
 
 ## Integration checks, 31 December 2026
 
+A reviewer found that an unrelated waiting pool could make a retry skip
+selected work or start excluded work after reuse. The implementation agent
+compared every state word across retries for `run`, `submit` and `add`.
+A later round now also counts hidden matches and sees newly tagged data.
+
 A reviewer ran `run --select "stale and paper"` and saw success without the
 steps the decision chose. The implementation agent checked two and three
 rounds, reuse and tag edits during preparation. A waiting worker also stalled
