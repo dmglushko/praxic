@@ -607,12 +607,19 @@ a refused import leaves nothing behind. The files get their names just before th
 between the two, the records are unchanged but some files can be there already. An import
 inside `study.edit()` is refused, because a caught error there could keep half of it.
 
-Withdrawals are not compared. `imported.withdrew` marks those that an import made, and
+With `--discard-changes`, `_Copy` takes every incoming name and also clears
+extra names under the prefix in the same edit. For a part it spares names
+recorded in `imported` that the part omits. It checks active reservations,
+users of disappearing names, rules and tags shared with outside data. An
+ordinary import can try this choice in a rolled back edit before suggesting
+it. Both choices use the same declarations, run records and checks.
+
+In an ordinary import withdrawals are not compared. `imported.withdrew` marks those that an import made, and
 only these can end with an import, which then reports it. `withdraw` and `restore` clear the mark. The digest of a file
 is recorded too, because the same file lies in another place in every part. A new kind of record has to find its place in
 a shape or get a rule of its own.
 
-Tags are not compared as declarations either (`_Copy._tags`). `tagged.source` says who made each entry, and an import
+Tags are not compared as declarations either (`_Copy._tags`). `tagged.source` says who made each entry, and an ordinary import
 changes only its own. The recorded shape of data has the tags they had there, which shows whether one was
 taken off here.
 

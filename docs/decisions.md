@@ -773,6 +773,20 @@ ordinary study with the same names. Checking, continuing and importing it need
 nothing new. Without names it copies the whole study. It keeps the promise
 `parts-stand-alone`.
 
+**Discarding local experiments (2026-12-31).** The owner wants to reopen
+the original version after trying changes under a prefix, as in an editor.
+An ordinary import keeps local changes when the source has not changed.
+`import --discard-changes` takes the source as it is now, including its
+withdrawals and tags, and removes extra names under the prefix. Keeping local
+additions would leave the experiment in the way. We chose the explicit name
+because `--fresh` already asks for another run. We make no special copy or
+backup. A part cannot tell us whether omitted names from earlier imports are
+gone, so they stay. Refuse the whole change if it would disturb active work,
+remove something needed outside the prefix or change the meaning of an outside
+rule. Revisit this if people need to discard edits to just one name.
+
+The following choices describe ordinary imports unless stated otherwise.
+
 - **It takes whatever can change an answer**: whole operations with all their outputs,
   templates with everything said about them, claims that do not count at the
   moment, and what each claim was made for. Leaving out a sibling output or an unused claim makes
@@ -823,7 +837,7 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **What was removed here comes back, and the report names it.** We considered keeping it away. But
   removing yours is how you accept theirs after a refusal, and other imported results may need the
   name. Who wants to reject a result can withdraw it, and that also says why.
-- **Tags never stop a part or an import** (2026-12-31), because no result depends on them. A part has the tags of
+- **Tags never stop a part or an ordinary import** (2026-12-31), because no result depends on them. A part has the tags of
   what it takes, with their notes and whether they hide. An import puts its prefix before theirs as in
   [R65](#r65-one-condition-for-tags-and-states-2026-12-30), so if both sides say "final" and mean different things
   there are two tags, `final` and `review/final`. Only a tag you had already called `review/final` can meet theirs. Then your

@@ -232,15 +232,29 @@ class ResultsChooseNextSteps(Refinement, StudyCase):
             self.assertEqual(other.show("up/solution-160")["state"], "current")
             other.import_study(self.root, "up")
             self.assertEqual(other.show("up/solution-80")["state"], "current")
-            self.assertEqual(other.show("up/solution-160")["state"], "no longer chosen")
+            self.assertEqual(other.read("up/tolerance"), b"0.01")
+            self.assertEqual(other.show("up/solution-160")["state"], "current")
 
         # A removed step comes back, because the decision still asks for it.
-        gone = self.study.remove("solution-40", cascade=True)
+        gone = self.study.remove("solution-40", cascade=True)["removed"]
         self.assertIn("next-40", gone)
         self.assertIn("solution-80", gone)
         self.assertEqual(self.state("next-20"), "not followed")
         self.study.run("next-10")
         self.assertEqual(self.solutions(), [10, 20, 40, 80])
+
+    def test_a_new_tolerance_there_changes_the_choices_here(self):
+        self.refinement(tolerance=0.01)
+        self.study.run()
+        with praxic.open_study(self.root / "report", create=True) as other:
+            other.import_study(self.root, "up")
+            self.assertEqual(other.show("up/solution-160")["state"], "current")
+            self.study.value("tolerance", 0.02)
+            self.study.run("next-10")
+            other.import_study(self.root, "up")
+            self.assertEqual(other.read("up/tolerance"), b"0.02")
+            self.assertEqual(other.show("up/solution-80")["state"], "current")
+            self.assertEqual(other.show("up/solution-160")["state"], "no longer chosen")
 
     def test_a_step_cannot_choose_what_it_rests_on(self):
         s = self.study

@@ -580,6 +580,13 @@ def imported(r):
     yield f"Imported {r['data']} data under {r['imported']}/."
     if "part" in r:
         yield from _part(r["part"])
+    if "replaced" in r:
+        for key in ("replaced", "removed"):
+            if r[key]:
+                yield f"{key.capitalize()}: {', '.join(r[key])}"
+        if r["copies_missing_there"]:
+            yield f"{r['copies_missing_there']} stored copies are missing there"
+        return
     if older := r.get("older"):
         yield (f"This version was taken at {older['taken']}, and the last import brought one from {older['last']}. "
                "What changed in between is as it was before, including withdrawals")
@@ -593,6 +600,7 @@ def imported(r):
                        ("kept_tags", "Tags that differ from theirs now and stay as they are here")):
         if r[key]:
             yield f"{label}: {_few(r[key])}"
+    yield from _warnings(r)
     for name, maker in r["released"].items():
         yield f"{maker} no longer makes {name} there"
     for name, tags in r["lost_tags"].items():

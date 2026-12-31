@@ -1982,7 +1982,7 @@ class Study(Graph):
 
     # Other studies ------------------------------------------------------------
 
-    def import_study(self, folder, prefix):
+    def import_study(self, folder, prefix, *, discard_changes=False):
         """Copy another study into this graph, with ``prefix/`` before every name.
 
         Results, claims and maps keep their meaning, so a withdrawal there or
@@ -1998,8 +1998,12 @@ class Study(Graph):
         Their tags come along under ``prefix/``, because their "final" need not be yours. Your own
         tags stay. The report names tags the import creates (``created_tags``) and incoming tags
         whose notes, visibility or assignments differ here (``kept_tags``).
+
+        With ``discard_changes=True``, replace the prefix with their version and
+        remove your additions. A part leaves names from earlier imports alone if it
+        omits them. The report lists ``replaced`` and ``removed`` names.
         """
-        return parts.bring(self, folder, prefix)
+        return parts.bring(self, folder, prefix, discard_changes=discard_changes)
 
     def extract(self, folder, names=None, *, select=None, include_hidden=False):
         """Write some results, with everything they rest on, as a study of their own.

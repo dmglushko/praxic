@@ -271,6 +271,10 @@ def _dangling(study, renamed=lambda name: name):
     return {(user.removeprefix(TEMPLATE), name.removeprefix(TEMPLATE)) for user, name in found}
 
 
+class _Refused(Error):
+    """The declarations do not fit together under this import policy."""
+
+
 class _Copy:
     """Declares records of ``there`` in ``here``. Use it inside ``edit``, so all of it happens or nothing.
 
@@ -287,10 +291,12 @@ class _Copy:
     (``_withdrawal``), a note (``_note``), tags (``_tags``) and the result of a command (``_results``).
     """
 
-    def __init__(self, here, there, records, logs, *, renamed, placed, project, prefix=None, taken="", partial=False):
+    def __init__(self, here, there, records, logs, *, renamed, placed, project, prefix=None, taken="",
+                 partial=False, discard_changes=False):
         self.here, self.there, self.records = here, there, records
         self.renamed, self.project, self.prefix, self.taken = renamed, project, prefix, taken
-        self.partial = partial
+        self.partial, self.discard_changes = partial, discard_changes
+        self.removed, self.replaced_here = set(), set()
         self.logs, self.failed_logs = logs
         self.latest = here.batches.state.failures()
         self.withdrew = {}  # {name: whether this import withdrew it}
@@ -313,7 +319,12 @@ class _Copy:
     def write(self):
         self.here.records.require_current()
         self.dangling = _dangling(self.here) | _dangling(self.there, self.renamed)
-        self._decide()
+        if self.discard_changes:
+            self.take = set(self.theirs)
+            self._discard()
+        else:
+            self._decide()
+        self.new = {n for n in self.take if n not in self.mine or not _same(self.mine[n], self.theirs[n])}
         self._clear()
         self._declare()
         self._check()
@@ -325,7 +336,7 @@ class _Copy:
     # Whose version counts
 
     def _decide(self):
-        """Sets ``take``, the names where theirs counts, and ``new``, those of them that are not here already."""
+        """Sets ``take``, the names where theirs counts in an ordinary import."""
         # A result is no decision of its own. It goes with the operation that makes it there.
         self.take = {n for n, was in self.theirs.items() if was["is"][0] != "result" and self._wins(n)}
         for name, was in self.theirs.items():
@@ -339,8 +350,27 @@ class _Copy:
             elif differs and self.base.get(name, {"is": None})["is"] != was["is"]:
                 self._refuse(maker, f"changed here, but {name!r} comes from it there now. Undo your change or remove "
                                     "it here first")
-        self.new = {n for n in self.take if n not in self.mine or not _same(self.mine[n], self.theirs[n])}
         self.back |= {n for n in self.take if n in self.base and n not in self.mine}
+
+    def _discard(self):
+        """Replace the prefix. A part leaves out some names that an earlier import brought."""
+        here, prefix = self.here, self.prefix + "/"
+        self.removed = {n for n in self.mine.keys() - self.theirs.keys()
+                        if n.removeprefix(TEMPLATE).startswith(prefix) and not (self.partial and n in self.base)}
+        fields = ("about", "withdrawn", "run", "failure")
+        for name in self.mine.keys() & self.theirs.keys():
+            mine, theirs = self.mine[name], self.theirs[name]
+            if (not _same(mine, theirs) or any(mine.get(k) != theirs.get(k) for k in fields)
+                    or set(mine.get("tags", ())) != {prefix + t for t in theirs.get("tags", ())}):
+                self.replaced_here.add(name)
+
+        # A later collection must not put a local result back over an incoming one.
+        affected = self.removed | self.replaced_here | (self.theirs.keys() - self.mine.keys())
+        for name in here.batches.holding(here.records.ops):
+            op = here.records.ops[name]
+            if op["does"] in affected or not affected.isdisjoint(here._upstream(op["outputs"].values())):
+                affected.add(name)
+        here.batches.refuse_overlap(affected | self.ops.keys())
 
     def _unchanged(self, name):
         """Whether nothing here would be lost."""
@@ -369,13 +399,13 @@ class _Copy:
     def _refuse(self, name, why=None):
         what = name.removeprefix(TEMPLATE)
         if why:
-            raise Error(f"{what!r} {why}. Nothing was imported")
+            raise _Refused(f"{what!r} {why}. Nothing was imported")
         mine, base = self.mine[name], self.base.get(name)
         how = "undo your change or remove yours"
         if base and mine["is"][0] == base["is"][0] == "claim" and mine["is"][3] and mine["is"][:3] == base["is"][:3]:
             how = f"use: praxic remove {mine['is'][3][0]}"
         both = "changed there and also here since the last import" if base else "was made here, and now also comes from there"
-        raise Error(f"{what!r} {both}. Nothing was imported. To take theirs, {how}. To keep yours, give it a name "
+        raise _Refused(f"{what!r} {both}. Nothing was imported. To take theirs, {how}. To keep yours, give it a name "
                     f"outside {self.prefix}/{'' if base else self._unrecorded(name)}")
 
     def _unrecorded(self, name):
@@ -395,26 +425,32 @@ class _Copy:
         here, records = self.here, self.here.records
         self.had = {(op["name"], port): (run["id"], run["because"]) for op in here.operations("execute")
                     for port, name in op["outputs"].items() if (run := here.run_of(name))}
-        smaller, vanish, templates = {}, {}, set()
-        for name in self.take:
+        smaller, templates = {}, set()
+        vanish = dict.fromkeys(self.removed & records.data.keys())
+        for name in self.take | self.removed:
             op = here.producer(name) if self.mine.get(name, {"is": ["template"]})["is"][0] != "operation" else None
             maker = op and op["name"]
-            if op is None or maker == self._maker_there(name):
+            if op is None or maker in self.removed or (name in self.take and maker == self._maker_there(name)):
                 continue
             self.released[name] = maker
             if op["kind"] == "execute" and maker not in self.theirs:
+                if self.discard_changes:
+                    self._refuse(maker, f"still makes {name!r} here. Change that operation first")
                 if not self._unchanged(maker):
                     self._refuse(maker, f"changed here, and there {name!r} no longer comes from it. "
                                         "Undo your change or remove it here first")
                 smaller.setdefault(maker, []).append(name)
             elif op["kind"] == "execute" and maker not in self.take:
                 self._refuse(maker)
-        old = {n: records.ops[n] for n in self.new if n in records.ops}
+        changing = self.new | self.removed
+        old = {n: records.ops[n] for n in changing if n in records.ops}
         for name, op in old.items():
             for made in op["outputs"].values():
                 if made not in self.theirs:
+                    if self.discard_changes and made not in self.removed:
+                        self._refuse(name, f"would stop making {made!r} outside this import. Change that operation first")
                     vanish[made] = self.released[made] = name
-        for name in [n for n in self.new if self.mine.get(n, {"is": [None]})["is"][0] == "claim"]:
+        for name in [n for n in changing if self.mine.get(n, {"is": [None]})["is"][0] == "claim"]:
             if op := here.producer(name):
                 old[op["name"]] = op
         # First forget who made something, then say it anew. So the order does not matter.
@@ -429,7 +465,7 @@ class _Copy:
             else:
                 records.drop_op(name)
                 here.batches.state.clear_failure(name)
-        for name in self.new:
+        for name in changing:
             if name.startswith(TEMPLATE):
                 for one in records.rules_of(name):
                     records.drop_rule(one["id"])
@@ -465,12 +501,14 @@ class _Copy:
     def _drop(self, name, maker):
         records = self.here.records
         why = f"is no longer made by {maker!r} there" if maker else "is something else there now"
+        if name in self.removed:
+            why = "would disappear"
         users = [op for op in records.users.get(name, ()) if op not in self.ops or self._decision(op) not in self.take]
         users += [one["owner"].removeprefix(TEMPLATE) for one in records.rules.values() if one["claim"] == name]
         if users:
             self._refuse(name, f"{why}, but {users[0]!r} still uses it here. Remove {users[0]!r} here first, or let "
                                "it use something else")
-        if records.data[name]["withdrawn"] and not self.brought.get(name, {}).get("withdrew"):
+        if records.data[name]["withdrawn"] and not self.discard_changes and not self.brought.get(name, {}).get("withdrew"):
             self._refuse(name, f"{why}, but you withdrew it here. Restore it first")
         records.drop_data(name)
 
@@ -514,7 +552,8 @@ class _Copy:
                                         "else. Remove it first")
                 records.put_rule(**{**one, "id": None, "owner": name, "claim": claim,
                                     "given": {p: self.renamed(d) for p, d in one["given"].items()}})
-        here._sweep_templates([*self.templates, *(n for n in self.take if n.startswith(TEMPLATE))])
+        if not self.discard_changes:
+            here._sweep_templates([*self.templates, *(n for n in self.take if n.startswith(TEMPLATE))])
 
     def _decision(self, name):
         """The name under which it was decided about this operation of theirs. For a judgment or proof, its claim."""
@@ -525,7 +564,7 @@ class _Copy:
         """A note decides nothing, so it is never a reason to refuse. Yours stays if both changed."""
         records, theirs = self.here.records, self.theirs[name]
         mine, base = self.mine.get(name) or {}, self.base.get(name) or {}
-        if mine.get("about", theirs["about"]) in (base.get("about", ""), theirs["about"]):
+        if self.discard_changes or mine.get("about", theirs["about"]) in (base.get("about", ""), theirs["about"]):
             records.put_data(name, about=row["about"])
         else:
             records.put_data(name, about=mine["about"])  # it may be something else now
@@ -534,13 +573,13 @@ class _Copy:
             self._withdrawal(name, theirs["withdrawn"], mine.get("withdrawn"), base.get("withdrawn"))
 
     def _withdrawal(self, name, theirs, mine, base):
-        """What was withdrawn here stays withdrawn until it is restored here, whatever happens there.
+        """By default what was withdrawn here stays withdrawn until it is restored here.
 
         ``withdrew`` tells the withdrawals that an import made from those made here.
         """
         brought = self.brought.get(name, {}).get("withdrew")
         restored = name in self.mine and mine is None and base is not None and theirs == base
-        if mine is not None and not brought or restored:
+        if not self.discard_changes and (mine is not None and not brought or restored):
             if mine != theirs:
                 self.kept.add(name)
             self.withdrew[name] = False
@@ -549,7 +588,7 @@ class _Copy:
             self.withdrew[name] = theirs is not None
 
     def _tags(self):
-        """Tags decide nothing, so they are never a reason to refuse. What was changed here stays.
+        """In an ordinary import tags never cause a refusal. What was changed here stays.
 
         A part keeps them as they are. An import puts its prefix before theirs, so the same word on
         both sides never becomes one tag. ``tagged`` says who made each entry, and only
@@ -563,6 +602,9 @@ class _Copy:
                 for tag, sources in there.tagged.get(name, {}).items():
                     for source in sources:
                         here.attach(name, tag, source)
+            return
+        if self.discard_changes:
+            self._discard_tags()
             return
         for name, tags in self.tagged.items():
             if name in here.data:  # it may be something else now, and still what you marked
@@ -606,6 +648,34 @@ class _Copy:
                 actual[tag].add(name)
         self.kept_tags = {tag for tag, row in incoming.items()
                           if here.tags.get(tag) != row or actual[tag] != wanted_by_tag[tag]}
+
+    def _discard_tags(self):
+        """Replace assignments on the incoming data alone. A tag can also hide data outside the import."""
+        here, there = self.here.records, self.there.records
+        prefix = self.prefix + "/"
+        incoming = {prefix + tag: row for tag, row in self.records.tags.items()}
+        keep = {prefix + t for n, row in self.brought.items() if self.partial and n not in self.theirs
+                and row["prefix"] == self.prefix for t in row["was"].get("tags", ())}
+        for tag in list(here.tags):
+            if not tag.startswith(prefix) or tag not in incoming and tag in keep:
+                continue
+            if here.tags[tag] == incoming.get(tag):
+                continue
+            for name, tags in here.tagged.items():
+                if tag in tags and name not in self.source and not name.startswith(prefix):
+                    self._refuse(tag, f"would change the tag on {name!r} outside the import. Untag it first")
+            if tag in incoming:
+                self.replaced_here.add(f"tag {tag}")
+            else:
+                self.removed.add(f"tag {tag}")
+                here.drop_tag(tag)
+        for tag, row in incoming.items():
+            here.put_tag(tag, **row)
+        for name, row in self.source.items():
+            for tag in here.tags_of(name):
+                here.detach(name, tag)
+            for tag in there.tags_of(row["name"]):
+                here.attach(name, prefix + tag, self.prefix)
 
     def _check(self):
         """Theirs and what stayed here must fit together."""
@@ -665,7 +735,8 @@ class _Copy:
                 run = self.records.runs.get(self.source[name]["name"])
                 bound = run and ids[run["id"]], run and {p: self.renamed(c) for p, c in run["because"].items()}
                 had = self.had.get(tuple(theirs["is"][1:])) if theirs["is"][0] == "result" else None
-                if had and _identity(records.run(had[0])) not in (theirs["run"], self._brought_run(*theirs["is"][1:])):
+                if not self.discard_changes and had and _identity(records.run(had[0])) not in (
+                        theirs["run"], self._brought_run(*theirs["is"][1:])):
                     ran_here[name] = had, bound
                     bound = had
                 here.bind(name, *bound)
@@ -704,8 +775,9 @@ class _Copy:
             entry, theirs, base = self.records.failures.get(op["name"]), self.theirs[name], self.base.get(name, {})
             mine = self.mine.get(name, {}).get("failure")
             brought = mine in (None, theirs["failure"], base.get("failure"))
-            if not brought and (entry is None or base.get("failure") == theirs["failure"] or here._last_failure(
-                    here.records.ops[name], self.latest[name], Links(here))):
+            if not self.discard_changes and not brought and (
+                    entry is None or base.get("failure") == theirs["failure"]
+                    or here._last_failure(here.records.ops[name], self.latest[name], Links(here))):
                 continue  # an attempt here
             ran = any((run := here.run_of(d)) and _identity(run) != self.theirs[d]["run"] and self._fits(d, run["id"])
                       for d in here.records.ops[name]["outputs"].values())
@@ -727,6 +799,8 @@ class _Copy:
         # What was removed here is still remembered, to say so if it comes back.
         known = {n: row for n, row in self.brought.items()
                  if n in records.data or n in records.ops or n not in self.mine}
+        if self.discard_changes and not self.partial:
+            known = {n: row for n, row in known.items() if not n.removeprefix(TEMPLATE).startswith(self.prefix + "/")}
         for name in self.smaller.keys() & known.keys():  # it was as brought until now, and still is
             known[name] = {**known[name], "was": _shape(here, name, latest=here.batches.state.failures())}
         records.put_imported({**known, **{n: {"prefix": self.prefix, "was": was, "taken": self.taken,
@@ -736,6 +810,8 @@ class _Copy:
         def plain(names):
             return sorted(n.removeprefix(TEMPLATE) for n in names)
 
+        if self.discard_changes:
+            return {"replaced": sorted(self.replaced_here), "removed": sorted(self.removed)}
         here = self.here
         gone = plain(n for n, row in here.records.imported().items() if row["prefix"] == self.prefix
                      and n not in self.theirs and here._find(n))
@@ -751,9 +827,11 @@ class _Copy:
 # A study inside another one -----------------------------------------------------
 
 
-def bring(study, folder, prefix):
+def bring(study, folder, prefix, *, discard_changes=False):
     """See ``Study.import_study``."""
     check_name(prefix)
+    if not isinstance(discard_changes, bool):
+        raise Error("Use discard_changes=True to replace the prefix and remove local additions")
     if study.read_only:
         raise Error("This study was opened read-only")
     if study.records.db.in_transaction:
@@ -796,33 +874,56 @@ def bring(study, folder, prefix):
             logs = _copy_logs(other, study, records)
             taken = note.get("taken") or time.strftime(_TIME, time.gmtime())
 
-            def bring_records():
+            def compare(discard_changes):
                 copy = _Copy(study, other, records, logs, renamed=renamed, placed=placed, project=project,
-                             prefix=prefix, partial=partial, taken=taken)
+                             prefix=prefix, partial=bool(note) if discard_changes else partial,
+                             taken=taken, discard_changes=discard_changes)
                 copy.write()
-                report = copy.report()
+                return copy, copy.report()
+
+            hint = (f"To take their version and remove your additions under {prefix}/, "
+                    "repeat with --discard-changes (discard_changes=True in Python)")
+
+            def alternative():
+                # Do not recommend an import that would break a local dependency or overwrite active work.
+                with suppress(Error, sqlite3.OperationalError), study.edit(pretend=True):
+                    _, trial = compare(True)
+                    return trial
+
+            def bring_records():
+                copy, report = compare(discard_changes)
+                if not discard_changes and (copy.kept or copy.kept_tags or (report["gone"] and not note)):
+                    trial = alternative()
+                    if trial and (trial["replaced"] or trial["removed"]):
+                        report["warnings"] = [hint]
                 if not study.records.in_changes:
                     return copy, report
                 study.blobs.publish(before=study.batches.still_ours)
                 study.logs.publish(before=study.batches.still_ours)
                 return copy, report
 
-            if not study.records.in_changes:
-                # A rejected import leaves a single-file study in its original format.
-                with suppress(sqlite3.OperationalError), study.edit(pretend=True):
-                    bring_records()
-            with study._batch_lock():
-                # We skipped copies already here. A clean or drop before we got
-                # the claim may have taken them away, so check those names again.
-                if removals != study.records.removals:
-                    lacking = copies()
-                copy, report = study.records.repeat(bring_records, study.edit)
-    gone = report.pop("gone")
+            try:
+                if not study.records.in_changes:
+                    # A rejected import leaves a single-file study in its original format.
+                    with suppress(sqlite3.OperationalError), study.edit(pretend=True):
+                        bring_records()
+                with study._batch_lock():
+                    # A clean or drop before we got the claim may have taken copies away.
+                    if removals != study.records.removals:
+                        lacking = copies()
+                    copy, report = study.records.repeat(bring_records, study.edit)
+            except _Refused as exc:
+                if not discard_changes and alternative():
+                    raise Error(f"{exc}. {hint}") from None
+                raise
+    if not discard_changes:
+        gone = report.pop("gone")
+        report.update(no_longer_there=[] if partial else gone, not_in_this_part=gone if partial else [])
     names = [n for n in copy.source if study._find(n)]
     return study._mention({
         "imported": prefix, "data": len(copy.source.keys() - {n for n in copy.source if n.startswith(TEMPLATE)}),
-        "copies_missing_there": len(lacking), "no_longer_there": [] if partial else gone,
-        "not_in_this_part": gone if partial else [], **({"part": note} if note else {}), **report}, Aim([]), names)
+        "copies_missing_there": len(lacking),
+        **({"part": note} if note else {}), **report}, Aim([]), names)
 
 
 # A part as a study --------------------------------------------------------------

@@ -4,6 +4,14 @@ How the researcher wants to use Praxic, from start to finish. The
 [promises](promises.md) and scenario tests come from here. Rough and unfinished
 is fine. Add the date.
 
+## Try a finer calculation and return to the original (2026-12-31)
+
+I import a colleague's study under `base/`, lower its tolerance and let the
+results choose more steps. I can take their updates while keeping my experiment.
+When I want their version again, I discard my changes under `base/` in one
+import. I see which names changed and which disappeared. My own analysis
+outside the prefix stays, and I can check which results need another run.
+
 ## One agent optimizes, another one checks (2026-12-27)
 
 I work on Poisson, a FEM solver. I ask an agent to improve the preprocessing of the

@@ -324,9 +324,11 @@ def _parser():
         "Write results as ordinary files", arg("folder"),
         arg("names", nargs="*", metavar="DATA[=FILE]", help="by default all results"), *choose,
         arg("--check", action="store_true", help="write nothing, compare the files that are there"))
-    add("import", lambda s, a: s.import_study(a.folder, a.prefix),
+    add("import", lambda s, a: s.import_study(a.folder, a.prefix, discard_changes=a.discard_changes),
         "Copy another study into this one, with PREFIX/ before every name",
-        arg("folder"), arg("prefix"))
+        arg("folder"), arg("prefix"),
+        arg("--discard-changes", action="store_true", help="replace PREFIX/ with their version, removing your "
+            "edits and additions. A part keeps earlier imports of names it omits"))
     add("extract", lambda s, a: s.extract(a.folder, a.names or None, **_chosen(a)),
         "Write results with everything they rest on as a study of their own",
         arg("folder", help="a new folder"),

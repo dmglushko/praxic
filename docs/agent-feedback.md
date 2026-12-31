@@ -2,6 +2,11 @@
 
 ## Integration checks, 31 December 2026
 
+The implementation agent checked the two ways to revisit an imported
+experiment. An ordinary import kept a locally chosen refinement. Discarding
+the changes removed it, and outside work that still needed it prevented
+the removal. A trial import checks that the suggested option can work.
+
 In a second review, a short queue outage let a later command cancel a job
 on a different cluster. A busy collector also forgot a conflicting job name.
 The implementation agent reproduced both with stand-ins, then checked recovery

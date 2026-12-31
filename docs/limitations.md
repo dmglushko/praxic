@@ -69,12 +69,13 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Randomness** is not detected. Make the seed an input.
 - **Imports leave files in place.** Source paths still
   point to the original files, or to those of the part you imported. Keep that
-  folder when moving a copy. Import again for graph changes. Names that are gone there
-  stay here and are listed.
+  folder when moving a copy. Import again for graph changes. By default names
+  that are gone there stay here and are listed.
 - **An import cannot merge two changes to one thing.** If an operation or claim changed on
   both sides since the last import, the import is refused and changes nothing, even if you
   changed a rule and they changed an input. Undo or remove yours, or give it a
-  name outside the prefix. An import is also refused if operations that it does not
+  name outside the prefix. To give up all your edits and additions under
+  that prefix, use `import --discard-changes`. An import is also refused if operations that it does not
   bring no longer fit a changed template, use a name that is gone there, or rely on a claim that says something
   else now. Import a part that has them too, or remove them first.
 - **What you remove from an import comes back** with the next one, and the report
@@ -84,7 +85,8 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Imports from before format 13** were not recorded, so everything under their prefix counts as yours.
   If anything differs there now, the next import is refused and names it. First import the version you
   have again, which records it. If you no longer have that version, use another prefix, or
-  remove the named items. There is no command to adopt them.
+  remove the named items. With `--discard-changes`, a part can only spare
+  earlier imports that Praxic recorded. Use a new prefix if in doubt.
 - **Two studies under one prefix** are not recognized as such. The names of both end up there
   together, and equal names are treated as new versions. Use a prefix for each study.
 - **A kill during an import** can leave copied files without records, also bytes that you had dropped. The

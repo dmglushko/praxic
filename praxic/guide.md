@@ -1065,7 +1065,7 @@ separate machine adapter, decision and shared study prototypes.
 
 `praxic import upstream base` copies the graph under `base/`, with logs, failures and earlier
 runs that can be reused. Import again to propagate changes and withdrawals. You can work under
-`base/` too. Praxic records what each import brought and compares:
+`base/` too. By default Praxic records what each import brought and compares the two versions.
 
 - What changed only there is updated here, and what changed only here stays. The report lists
   yours under `kept_from_here`.
@@ -1075,8 +1075,8 @@ runs that can be reused. Import again to propagate changes and withdrawals. You 
   imported then, and the message says what to do.
 - What you withdrew stays withdrawn until you restore it, whatever happens there.
 - What you removed comes back if it is still there, and `came_back` names it. That is also how
-  you take theirs after a refusal: remove yours and import again. To reject something
-  for good, withdraw it.
+  you take just one of their changes after a refusal. Remove yours and import again.
+  To question a result, withdraw it.
 - If you ran an imported operation yourself, your result stays while it is up to date, unless
   theirs changed since the last import and is up to date too. This is not about which run is later. If theirs
   replaces yours, it is listed under `replaced_results`.
@@ -1093,6 +1093,37 @@ runs that can be reused. Import again to propagate changes and withdrawals. You 
 - A claim that says something else now is refused if an imported operation relies on it and is not in this part.
   Take a part that has both.
 
+#### Discard experiments under a prefix
+
+Suppose you changed `base/tolerance` and ran a finer calculation. Importing the
+same study again keeps your tolerance and the steps it chose. To go back to
+what is in the other study now, use either command below.
+
+```bash
+praxic import upstream base --discard-changes
+```
+
+```python
+study.import_study("upstream", "base", discard_changes=True)
+```
+
+**This removes your additions under `base/` and replaces your edits, even if both
+sides changed.** The extra steps disappear too. You get their results, files,
+templates, decisions, claims, notes, withdrawals and tags, including which data
+are hidden. The report lists the names `replaced` and `removed`. There is no
+backup. Earlier runs remain available for reuse as usual until `clean`.
+
+If the folder is an extracted part, names it omits that came from earlier
+imports stay. Your own additions under the prefix still go. A rule or judgment
+does not acquire new evidence or a confirmation by importing.
+
+Work outside `base/` stays. Its results can become out of date if an input
+changes. If it would lose an input, a template or a tag, Praxic names the
+dependency and refuses the import. Change that dependency first. Collect any
+unfinished work on the affected steps before discarding changes.
+
+#### Files and tags
+
 Import outside `study.edit()`. If an earlier Praxic made the imports in your study, names that differ from
 theirs count as yours and the import is refused. Import the version you have once more first. It is
 equal, so Praxic knows from then on where it came from. Or use another prefix.
@@ -1101,7 +1132,7 @@ Source files stay in place. To move
 the combined study, preserve paths such as `upstream/inputs/source.py`.
 The imported graph needs no second copy of `upstream/.praxic` for checks.
 Tags come along as `base/TAG`, so their "final" stays apart from yours. A hidden
-tag stays hidden until you `tag base/TAG --show`. Importing again updates only
+tag stays hidden until you `tag base/TAG --show`. By default importing again updates only
 which data the import tagged. Tags you add to imported data stay, also a `base/` tag that the import
 had already put there. A note from the other study is taken over only while the tag has none here,
 so your own `--about` stays and theirs does not follow later edits. If you take an imported tag off some data, it

@@ -148,10 +148,11 @@ class Blobs:
             self.staged = None
 
     def publish(self, *, before=lambda: None):
-        while self.staged:
+        # Until publication finishes, staging can still clean up every temporary name.
+        for key, temp in self.staged.items():
             before()
-            key, temp = self.staged.popitem()
             os.replace(temp, self.directory / key)
+        self.staged.clear()
 
     def has(self, key, *, sure=False):
         """Whether the copy is there. ``sure`` opens it, as a network filesystem may remember a deleted name."""
