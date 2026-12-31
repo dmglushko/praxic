@@ -762,9 +762,9 @@ class Study(Graph):
         made = [d for op in plan["run"] if op["name"] in self.records.ops for d in op["outputs"].values()]
         return self._mention(report, aim, [d for d in (*made, *plan["reused"]) if self._find(d)])
 
-    def _work(self, targets, select, include_hidden, *, words=None):
+    def _work(self, targets, select, include_hidden, *, words=None, known_tags=()):
         """What to bring up to date. Without names or a condition only results of commands count."""
-        aim = self._aim(targets, select, include_hidden, acting=True, words=words)
+        aim = self._aim(targets, select, include_hidden, acting=True, words=words, known_tags=known_tags)
         return self._only(aim, {d for op in self.operations("execute") for d in op["outputs"].values()})
 
     @staticmethod
@@ -2659,10 +2659,11 @@ class _Request:
         self.study, self.targets = study, targets
         self.select, self.include_hidden = select, include_hidden
         self.words = {}
+        self.tags = set(study.records.tags) if select is not None else ()
         self.report = {"reused": [], "unchanged": None}
 
     def aim(self):
-        return self.study._work(self.targets, self.select, self.include_hidden, words=self.words)
+        return self.study._work(self.targets, self.select, self.include_hidden, words=self.words, known_tags=self.tags)
 
     def check(self, aim):
         if aim.chosen and self.aim() != aim:

@@ -737,6 +737,8 @@ def render(command, result, **options):
     # Without anything to report on, "All results are up to date" would mislead.
     # These commands also judge hidden matches, so then they have something to say.
     judged = "hidden" in shaped and command in ("check", "run", "save")
-    empty = shaped.get("selected") == 0 and not judged
+    # A tag can disappear after a decision already ran or was followed by reuse.
+    acted = command in ("run", "submit", "add") and any(result.get(k) for k in ("ran", "reused", "chosen"))
+    empty = shaped.get("selected") == 0 and not (judged or acted)
     body = _warnings(result) if empty else FORMATS.get(command, plain)(result, **options)
     return "\n".join([*body, *notes(shaped)])

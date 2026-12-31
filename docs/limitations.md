@@ -180,6 +180,8 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   round has ended, so a quick branch waits for a slow one. Start one `praxic run`
   per branch in separate processes. `follow` reads each decision when it looks,
   every 30 seconds by default.
+- If a run gave up after making a decision current, repeating `run --select stale`
+  can say nothing matches, so name the decision or use `check` to find unfinished work.
 - **You cannot build on a step that nobody chose yet**, because its result has no
   name in the study. Let the rule choose that work too, for example a plot
   together with the last solve. After the first run you can build on a step that

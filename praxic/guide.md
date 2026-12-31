@@ -960,6 +960,8 @@ over a shared filesystem with hard links, such as NFS or Lustre.
   this call first saw the item, so `final and stale` still asks for the steps
   of a decision the call just made current. Before each reservation Praxic
   checks the source files, names, tags and hiding again, including newly tagged data.
+  A tag removed during the call matches nothing from then on. The report still
+  lists work already done.
   If the plan keeps changing, they stop after ten attempts. Unrelated edits do not restart
   preparation. `follow` explains when the plan changes, pauses until the next
   check and gives up after ten minutes without progress.

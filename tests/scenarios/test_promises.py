@@ -761,6 +761,42 @@ class PartsStandAlone(StudyCase):
         self.assertNotIn(mine.show("fine")["state"], ("current", "assumed"))
         self.assertEqual(mine.show("review/plot")["state"], self.state("plot"))
 
+
+class ImportAgain(StudyCase):
+    """import-again"""
+
+    def test_combine_edits_then_take_their_version(self):
+        mine = self.study
+        mine.value("resolution", 100)
+        with praxic.open_study(self.enterContext(tempfile.TemporaryDirectory()), create=True) as theirs:
+            theirs.value("resolution", 10)
+            theirs.value("tolerance", 0.1)
+            mine.import_study(theirs.root, "base")
+            mine.value("base/resolution", 20)
+            mine.value("base/trial", 1)
+            theirs.value("tolerance", 0.05)
+            report = mine.import_study(theirs.root, "base")
+            self.assertIn("base/resolution", report["kept_from_here"])
+            self.assertEqual(mine.read("base/resolution"), b"20")
+            self.assertEqual(mine.read("base/tolerance"), b"0.05")
+            self.assertEqual(mine.read("resolution"), b"100")
+
+            theirs.value("resolution", 30)
+            theirs.value("tolerance", 0.01)
+            with self.assertRaisesRegex(Error, "base/resolution.*changed there and also here"):
+                mine.import_study(theirs.root, "base")
+            self.assertEqual(mine.read("base/tolerance"), b"0.05")
+            self.assertEqual(mine.read("base/resolution"), b"20")
+            self.assertEqual(mine.read("resolution"), b"100")
+
+            report = mine.import_study(theirs.root, "base", discard_changes=True)
+            self.assertIn("base/trial", report["removed"])
+            self.assertEqual(set(mine.names()), {"resolution", *("base/" + n for n in theirs.names())})
+            for name in theirs.names():
+                self.assertEqual(mine.read("base/" + name), theirs.read(name))
+            self.assertEqual(mine.read("resolution"), b"100")
+
+
 class SafeTogether(StudyCase):
     """safe-together
 

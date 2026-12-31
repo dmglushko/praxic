@@ -596,7 +596,8 @@ the same prefix in `scope` so that reading the original JSON again, or reading
 a new choice, names data, templates and steps in the same part.
 The import remembers a digest of the prefixed choice. Two studies can have the
 same run but differ on whether they could declare its steps. For an older
-import without this digest, only a change of run shows that the source changed.
+import without this digest, keep steps declared here for the same run. If this
+study could not declare the steps, take the incoming choice.
 
 The table `imported` has what each import brought. The next import compares three shapes of
 each name: what was brought, what is here and what comes now. A shape (`_shape` in `parts.py`) holds what
