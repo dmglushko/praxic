@@ -9,7 +9,7 @@ promise to the other modules lives next to their code, along with their goals
 | [`graph/`](../praxic/graph/architecture.md) | What was declared, what happened, and what depends on what |
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `parts.py` | Copies records between studies: a part as its own study, and imports |
-| `sweep.py` | Matching operations as rows with optional JSON fields |
+| `sweep.py` | The operations of a template as rows with optional JSON fields |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
@@ -36,6 +36,21 @@ promise to the other modules lives next to their code, along with their goals
 The graph runs nothing, and workers never open the database. `study.py`
 connects the two. They share the stored copies in `store.py`, and the way an input
 of a run is written, `exact` in `graph/records.py`.
+
+## What a command is about
+
+Every command that takes several data asks `Graph._aim` first. It returns the data that
+were named or that a condition matches, and those left out because a tag hides them.
+`_mention` is the only place that accounts for hidden data. It gets this choice and what the
+command showed or touched, and counts the rest as left out. An action asks `_aim` with
+`acting=True`, so that it never takes hidden data only because a view would show them.
+A new view or action needs both, and gets
+`--select` and `--include-hidden` in `cli.py` from the shared `choose` arguments. The words for
+states are `Study.WORDS`. A new state or outcome joins them, and then no tag can have that name.
+
+Actions choose after collecting finished work, because that can change states. They
+then keep to the chosen names, also if they have to plan again. Only without any names or
+condition do they look at the whole graph again.
 
 ## Planning and reuse
 
@@ -299,8 +314,12 @@ only these can end with an import, which then reports it. `withdraw` and `restor
 is recorded too, because the same file lies in another place in every part. A new kind of record has to find its place in
 a shape or get a rule of its own.
 
+Tags are not compared as declarations either (`_Copy._tags`). `tagged.source` says who made each entry, and an import
+changes only its own. The recorded shape of data has the tags they had there, which shows whether one was
+taken off here.
+
 A part takes these records along, so it can go on importing where its original would. Studies from
-before format 12 lack them, so what is there counts as made here.
+before format 13 lack them, so what is there counts as made here.
 `tests/unit/test_imports.py` checks all this with random work on both sides.
 
 Runs are copied in the order they were recorded, because of several equal runs the latest is reused.

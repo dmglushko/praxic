@@ -416,6 +416,12 @@ Formats 9 and 10 can be read, and the first change upgrades them. A study with
 open pools or unread failures of an earlier version refuses that change, because
 only the version that wrote them can read them.
 
+Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30). It keeps the
+pools of format 11, so open pools of that format carry over.
+
+Format 13 (2026-12-31) adds the record of [what imports brought](#r66-a-part-of-a-study-is-a-study-2026-12-30).
+Pools and tags carry over.
+
 ## R37. Leave bare names free for a program's directories (2026-12-28)
 
 Seven cluster jobs failed because their scripts needed directories named
@@ -491,13 +497,14 @@ the rejection of module goals in R17 and R43.
 ## R51. Filter declarations before reading results (2026-12-29)
 
 A study with 2,410 data items took 2,445 lines to list. Match names, template,
-state and input contents directly so agents need no naming convention or
-query language. A table groups the same selection by operation and shows
+state and input contents directly so agents need no naming convention. A table
+groups the same selection by operation and shows
 each output's state because reuse can supply only some outputs. Parse JSON
 only for fields the caller requests and keep each number as written. A
 float could turn a small measurement into zero. Refusing extra digits
 also rejected common scientific output. Revisit if field studies need
-filters on result contents.
+filters on result contents. We first had separate filters without a query language.
+[R65](#r65-one-condition-for-tags-and-states-2026-12-30) replaced them.
 
 ## R52. Keep the arguments the worker launched (2026-12-29)
 
@@ -691,7 +698,50 @@ The researcher found some planned promises too small and not general.
 
 Look at the wording again once each has been built or tried.
 
-## R65. A part of a study is a study (2026-12-30)
+## R65. One condition for tags and states (2026-12-30)
+
+`tagged-data` asks for one way to choose data by the researcher's words and by Praxic's
+states, in queries, views and actions.
+
+- **One text, `--select 'final and stale'`**, everywhere names can stand, also in Python. It is one
+  quoted argument, because taking several words swallowed names and reasons after it. It
+  replaces `--state`, `--name`, `--input` and `--template` of `list`. Two ways to filter
+  would sooner or later mean two things. `list --table TEMPLATE` now names the table.
+- **Bare words are tags and states**, and a tag cannot take the word of a state. States have hyphens,
+  since `not run` would read as "not" and "run". So no tag can be called `run` either.
+- **`stale` is every state except `current` and `assumed`**, the same line that `check` draws. The states
+  alone mislead: after one edit the next result is `out-of-date`, those behind it are `waiting`
+  and a failed first run is `failed`, not `not-run`. A failed repeat of a current result stays apart as
+  `failed` ([R53](#r53-keep-failures-separate-from-freshness-2026-12-29)).
+- **Strict where a mistake is silent.** Unknown words are errors, as `not dead-ned` would match
+  everything. Mixing `and` with `or` needs parentheses.
+- **Tags are on data, by name.** An operation stands for all its results, as in `run` or `trace`.
+  A tag on the operation itself would need rules for outputs that differ from it.
+- **Hiding shortens lists and never makes a problem look solved.** `check` still fails for a hidden
+  problem, and says how many there are. `save --check` still fails for a damaged file. Only a hidden
+  result without a file does not fail it, since a plain `save` leaves hidden results out. For the
+  same reason `save` never lets a result take the file name of a hidden one, whatever the condition. Views show hidden data with a problem if something
+  visible rests on them. An input that a claim excuses does not count, as in `affects`.
+- **Showing is not permission.** Actions leave those same data alone and name them. Hidden data
+  are touched only if named, asked for by their tag, included with the option, or needed by
+  other work. A tag after `not` does not ask for it. We
+  rejected refusing every action with hidden matches, because routine reruns would always need another
+  option. `remove` does stop before it takes hidden data along with others.
+- **What `trace`, `affects` and `assumptions` find is complete.** Only the starting points of a
+  condition can be left out.
+- **Imported tags get the prefix.** Another study's "final" is not ours. Each entry records
+  which import brought it, so a new import cannot take away what the researcher added. If both
+  said the same, both are recorded, and the tag stays until neither says so.
+
+We rejected tags in the `data` table or as claims in the graph, since then something that decides about
+results could come to read them. We rejected Python objects that build a condition, because the
+command line would need a second form.
+
+Revisit if a new state clashes with a tag somebody uses, if agents
+want conditions on result contents or on what rests on what, or if the goal's wish to hide
+familiar assumptions should reach `trace`. Today they hide in `list`, `status` and `view`.
+
+## R66. A part of a study is a study (2026-12-30)
 
 `praxic extract FOLDER RESULTS...` writes results and everything they rest on as an
 ordinary study with the same names. Checking, continuing and importing it need
@@ -721,7 +771,7 @@ nothing new. Without names it copies the whole study. It keeps the promise
   that happens to equal a result.
 - **The states in the part are compared with the original before it gets its name.** A
   file edited in the middle gives an error and no part.
-- **Every import records what it brought** (format 12), and a part takes that record along. The
+- **Every import records what it brought** (format 13), and a part takes that record along. The
   next import compares it with both studies. If one side changed something, that
   side counts. If both did, the import is refused as a whole. So a judgment taken back there no longer
   supports its claim here, and what somebody judged here stays.
@@ -737,7 +787,7 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **What stays must have all it names.** An operation changed here could go on using a name that was gone
   there, and `status` crashed. We now look for users before a name goes, and check
   the whole outcome again before anything is kept.
-- **Names without a record of an import are yours.** For studies from before format 12 we first worked out what
+- **Names without a record of an import are yours.** For studies from before format 13 we first worked out what
   had been imported. That replaced a value in a study that never imported anything. Importing the same
   version again records it, so a separate way to adopt names can wait until someone needs it.
 - **Every withdrawal that an import ends is named.** Comparing times cannot show which version is older, because an
@@ -748,6 +798,18 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **What was removed here comes back, and the report names it.** We considered keeping it away. But
   removing yours is how you accept theirs after a refusal, and other imported results may need the
   name. Who wants to reject a result can withdraw it, and that also says why.
+- **Tags never stop a part or an import** (2026-12-31), because no result depends on them. A part has the tags of
+  what it takes, with their notes and whether they hide. An import puts its prefix before theirs as in
+  [R65](#r65-one-condition-for-tags-and-states-2026-12-30), so if both sides say "final" and mean different things
+  there are two tags, `final` and `review/final`. Only a tag you had already called `review/final` can meet theirs. Then your
+  meaning stays and `kept_tags` names it.
+- **A tag of theirs that you took off stays off.** Other things that were removed here come back, since they may be
+  needed or are how a refusal is resolved. Neither holds for a tag. Your own tags stay also if the
+  name becomes something else, and `lost_tags` names them if it goes.
+- **A part of the whole study includes hidden data, and one chosen by a condition does not** unless asked. Hiding is
+  for views, and a copy of everything that lacks something would surprise. What a result rests on comes along
+  either way. `hidden` in the report names both what was left out and what is included.
+  A condition that matches nothing is an error, because no folder was written.
 - **Results of commands are not refused.** If both sides ran an operation, the import keeps
   yours while it is up to date, unless theirs changed since the last import and is up to date too. The other run
   stays stored until `clean`, so a plan can still reuse it.

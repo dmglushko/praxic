@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import lean
-from .graph import FINE, TEMPLATE, Links, check_name, split
+from .graph import FINE, TEMPLATE, Aim, Links, check_name, split
 from .store import Error, digest, dumps, hash_file
 from .workflow import failures
 
@@ -31,6 +31,7 @@ class _Records(NamedTuple):
     runs: dict  # {data: the run its result came from}
     spare: list  # earlier runs without a name in the graph that a plan would reuse
     failures: dict  # {operation: its last failure, if that still says something}
+    tags: dict  # {tag: whether it hides data, and what it means}. Unused ones only for the whole study
 
     def happened(self):
         """All runs, oldest first. Of equal ones the latest is reused, so the order has to stay."""
@@ -46,7 +47,9 @@ def _records(study, names=None):
     kept = {op["name"] for op in ops}
     spare = [run for _, run in reusable(study, ops, names)]
     return _Records(rows, ops, {r["name"]: run for r in rows if (run := study.run_of(r["name"]))}, spare,
-                    {name: latest[name] for name, match in matches.items() if match and name in kept})
+                    {name: latest[name] for name, match in matches.items() if match and name in kept},
+                    {tag: row for tag, row in study.records.tags.items() if found is None or any(
+                        tag in study.records.tagged.get(name, ()) for name in found)})
 
 
 def reusable(study, ops, names=None):
@@ -178,7 +181,7 @@ def _shape(study, name, *, renamed=lambda name: name, placed=lambda row: row["pa
         return None
     if row["kind"] == "template":
         return {"is": ["template", row["command"]], "rules": rules(name), "about": row["about"]}
-    shape = {"rules": [], "about": row["about"], "withdrawn": row["withdrawn"]}
+    shape = {"rules": [], "about": row["about"], "withdrawn": row["withdrawn"], "tags": records.tags_of(name)}
     op, run = study.producer(name), study.run_of(name)
     if row["kind"] == "claim":
         by = op and [_maker(op, renamed), op["does"], ports(op, "inputs"), run and _identity(run)]
@@ -234,7 +237,7 @@ class _Copy:
     ``_clear`` takes away all that gives way, ``_declare`` adds theirs, and ``_check`` looks at the outcome.
 
     Some things are no declarations, and have rules of their own: a withdrawal
-    (``_withdrawal``), a note (``_note``) and the result of a command (``_results``).
+    (``_withdrawal``), a note (``_note``), tags (``_tags``) and the result of a command (``_results``).
     """
 
     def __init__(self, here, there, records, logs, *, renamed, placed, project, prefix=None, taken=""):
@@ -256,6 +259,8 @@ class _Copy:
         self.base = {name: row["was"] for name, row in self.brought.items()}
         self.mine = {n: was for n in (*here.records.data, *here.records.ops) if (was := _shape(here, n, latest=self.latest))}
         self.kept, self.released, self.replaced, self.back = set(), {}, [], set()
+        self.tagged = {name: {t: set(by) for t, by in tags.items()} for name, tags in here.records.tagged.items() if tags}
+        self.kept_tags, self.lost_tags = set(), {}
 
     def write(self):
         self.here.records.require_current()
@@ -264,6 +269,7 @@ class _Copy:
         self._clear()
         self._declare()
         self._check()
+        self._tags()
         self._results()
         self._failures()
         self._remember()
@@ -493,6 +499,54 @@ class _Copy:
             self.here.records.put_data(name, withdrawn=theirs)
             self.withdrew[name] = theirs is not None
 
+    def _tags(self):
+        """Tags decide nothing, so they are never a reason to refuse. What was changed here stays.
+
+        A part keeps them as they are. An import puts its prefix before theirs, so the same word on
+        both sides never becomes one tag. ``tagged`` says who made each entry, and only
+        entries of this import change.
+        """
+        here, there, prefix = self.here.records, self.there.records, self.prefix
+        if not prefix:
+            for tag, row in self.records.tags.items():
+                here.put_tag(tag, **row)
+            for name in self.source:
+                for tag, sources in there.tagged.get(name, {}).items():
+                    for source in sources:
+                        here.attach(name, tag, source)
+            return
+        for name, tags in self.tagged.items():
+            if name in here.data:  # it may be something else now, and still what you marked
+                for tag, sources in tags.items():
+                    for source in sources:
+                        here.attach(name, tag, source)
+            elif own := sorted(tag for tag, sources in tags.items() if "" in sources):
+                self.lost_tags[name] = own
+        add, used = [], set()
+        for name, row in self.source.items():
+            wanted = {f"{prefix}/{tag}" for tag in there.tagged.get(row["name"], ())}
+            used |= wanted
+            if name not in here.data:
+                continue
+            has = {tag for tag, sources in here.tagged.get(name, {}).items() if prefix in sources}
+            base = self.base.get(name, {}).get("tags", ()) if name in self.mine else ()
+            off = wanted.intersection(f"{prefix}/{tag}" for tag in base) - has  # taken off here
+            self.kept_tags |= off.difference(here.tagged.get(name, ()))
+            add += [(name, tag) for tag in wanted - has - off]
+            for tag in has - wanted:
+                here.detach(name, tag, prefix)
+        new = {tag for _, tag in add}
+        for tag, row in ((f"{prefix}/{tag}", row) for tag, row in self.records.tags.items()):
+            mine = here.tags.get(tag)
+            if mine is None and (tag in new or tag not in used):
+                here.put_tag(tag, **row)
+            elif mine and row["about"] and not mine["about"]:
+                here.put_tag(tag, about=row["about"])
+            if here.tags.get(tag, row) != row:
+                self.kept_tags.add(tag)
+        for name, tag in add:
+            here.attach(name, tag, prefix)
+
     def _check(self):
         """Theirs and what stayed here must fit together."""
         here = self.here
@@ -624,6 +678,7 @@ class _Copy:
                 "came_back": plain(self.back), "gone": gone, "no_longer_withdrawn": sorted(
                     n for n, was in self.mine.items() if was.get("withdrawn") is not None
                     and here.records.data.get(n, {}).get("withdrawn") is None),
+                "kept_tags": sorted(self.kept_tags), "lost_tags": self.lost_tags,
                 **({"older": {"taken": self.taken, "last": last}} if self.taken < last else {})}
 
 
@@ -676,22 +731,34 @@ def bring(study, folder, prefix):
                 study.logs.publish()
     gone = report.pop("gone")
     partial = any("results" in one for one in _notes(note))
-    return {"imported": prefix, "data": len(copy.source.keys() - {n for n in copy.source if n.startswith(TEMPLATE)}),
-            "copies_missing_there": len(lacking), "no_longer_there": [] if partial else gone,
-            "not_in_this_part": gone if partial else [], **report}
+    names = [n for n in copy.source if study._find(n)]
+    return study._mention({
+        "imported": prefix, "data": len(copy.source.keys() - {n for n in copy.source if n.startswith(TEMPLATE)}),
+        "copies_missing_there": len(lacking), "no_longer_there": [] if partial else gone,
+        "not_in_this_part": gone if partial else [], **report}, Aim([]), names)
 
 
 # A part as a study --------------------------------------------------------------
 
 
-def extract(study, folder, names=None):
+def extract(study, folder, names=None, *, select=None, include_hidden=False):
     """See ``Study.extract``."""
-    if names is not None:
-        names = list(dict.fromkeys(study._targets([names] if isinstance(names, str) else names)))
-        if not names:
+    aim = Aim([])
+    if names is not None or select is not None:
+        if not names and select is None:
             raise Error("Name the results to take out, or leave the names out for the whole study")
+        aim = study._aim([names] if isinstance(names, str) else names or (), select, include_hidden, acting=True)
+        names = list(dict.fromkeys(aim.names))
+        if not names:
+            tags = ", ".join(sorted({tag for n in aim.hidden for tag in study._hiding(n)}))
+            why = f"Everything that matches is hidden by a tag ({tags}). Add --include-hidden to take it" if tags else (
+                "Nothing matches the condition")
+            raise Error(f"{why}. No part was written")
     target = _destination(study, folder)
     records = _records(study, names)
+    # Copied data can be hidden, and matches can stay behind for the same reason. Say both.
+    shaped = study._mention({"selected": len(names)} if select is not None else {}, aim,
+                            [r["name"] for r in records.rows if r["kind"] != "template"])
     files = _Files(study, records)
     # Nobody should find half a part, so it gets its name when it is complete.
     draft = target.with_name(f".{target.name}.{secrets.token_hex(4)}")
@@ -709,7 +776,7 @@ def extract(study, folder, names=None):
         return {
             "folder": str(target), "results": names, "data": len(part.names()), "operations": len(records.ops),
             "not_current": {n: states[n]["state"] for n in names or part.names() if states[n]["state"] not in FINE},
-            **part.verify(),
+            **part.verify(), **shaped,
         }
 
 

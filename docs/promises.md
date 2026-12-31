@@ -60,6 +60,12 @@ different or unknown partition than the one I asked for, progress that may be ou
 date, and a job whose end is unknown. Such doubts are only raised about what I asked
 for.
 
+**tagged-data**: I can tag data in my own terms without affecting results or
+reuse. Queries, views, and actions can select or filter data by combining my
+tags and Praxic's own states with logical operations. I can mark tags as hidden
+by default in views and override that in any query, and any answer with hidden
+items says so.
+
 **another-agent-continues**: An agent that knows only the study can continue the work.
 No test can decide this. The [field studies](../examples/field_studies/README.md)
 judge it.
@@ -98,12 +104,6 @@ strict isolation so that relying on undeclared files or environment settings
 fails instead of silently succeeding. This is not the default.
 
 ### Views, safety, and review
-
-**tagged-data**: I can tag data in my own terms without affecting results or
-reuse. Queries, views, and actions can select or filter data by combining my
-tags and Praxic's own states with logical operations. I can mark tags as hidden
-by default in views and override that in any query, and any answer with hidden
-items says so.
 
 **nothing-disappears**: Everything my runs produced stays findable until I choose to
 remove it, including results that were replaced and files left by failed runs. Those

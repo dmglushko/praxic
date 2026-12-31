@@ -100,8 +100,10 @@ def own(study, batch, owner=None):
     study.batches.state.update(batch.name, owner=owner)
 
 
-def downgrade(study, version, *, keep_pools=False):
+def downgrade(study, version):
     """As an earlier Praxic left it."""
-    for table in ("imported", *(() if keep_pools else ("failure", "reservation", "batch", "pool"))):
+    pools = ("failure", "reservation", "batch", "pool") if version < 11 else ()
+    tags = ("tagged", "tag") if version < 12 else ()
+    for table in ("imported", *tags, *pools):
         study.records.db.execute(f"DROP TABLE {table}")
     study.records.db.execute(f"PRAGMA user_version = {version}")

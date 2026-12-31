@@ -37,7 +37,7 @@ class Findings(StudyCase):
         s.template("build", "touch {out}", inputs={"versions": None}, outputs=["out"])
         s.use("build", inputs={"versions": 1}, name="one")
         for method in (lambda **kw: s.use("build", name="two", **kw),
-                       lambda **kw: s.clone("one", name="two", **kw), s.listing, lambda **kw: s.table("build", **kw)):
+                       lambda **kw: s.clone("one", name="two", **kw)):
             with self.assertRaisesRegex(Error, "inputs.*mapping"):
                 method(inputs=["versions"])
 

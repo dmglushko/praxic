@@ -347,6 +347,8 @@ class NothingIsForgotten(PartCase):
         "rule": "id owner output input depends claim given pinned marked",
         "failure": "operation entry",
         "imported": "name prefix was withdrew taken",
+        "tag": "name hidden about",
+        "tagged": "data tag source",
         # Work in progress stays with the study that started it. See part.json.
         "pool": "name archived owner submitter jobs request outcomes problems delivered",
         "batch": "name pool number admitted operations report",
@@ -374,6 +376,9 @@ class NothingIsForgotten(PartCase):
             return [{k: plain(json.loads(v) if k in json_columns and v is not None else v) for k, v in dict(r).items()}
                     for r in db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
 
+        def table_of_tags():
+            return [plain(dict(r)) for r in db.execute("SELECT * FROM tagged ORDER BY data, tag, source")]
+
         def happened(key):
             if key is None:
                 return None
@@ -398,6 +403,8 @@ class NothingIsForgotten(PartCase):
                                 key=lambda r: r["name"]),
             "rule": sorted(({**r, "id": None} for r in rules), key=str),
             "failure": sorted(failures, key=lambda r: r["operation"]),
+            "tag": sorted(table("tag"), key=str),
+            "tagged": table_of_tags(),
         }
 
     def everything(self):
@@ -418,6 +425,9 @@ class NothingIsForgotten(PartCase):
         s.withdraw("good", "I looked at the wrong one")
         s.remove_template("upper")
         s.value("unused", [1, 2])
+        s.tag("final", "solution8", "good", about="In the paper")
+        s.tag("old", "solution4", hide=True)
+        s.tag("nothing-yet", about="Nobody has it")
 
     def test_every_record_is_copied_or_left_out_on_purpose(self):
         self.everything()
@@ -437,6 +447,9 @@ class NothingIsForgotten(PartCase):
         got = self.rows(mine, "p/")
         for row in (*got["data"], *want["data"]):
             row.pop("path")  # an import points to the files of the other study
+        self.assertEqual({r["source"] for r in got["tagged"]}, {"p"})  # and knows who tagged something
+        for row in (*got["tagged"], *want["tagged"]):
+            row.pop("source")
         self.assertEqual(got, want)
         again = self.take(study=mine, to="again")
         self.assertEqual(self.rows(again), {**self.rows(mine), "data": [
@@ -683,7 +696,7 @@ class ComingBack(PartCase):
         first = self.take(to="first")
         self.mine.import_study(first.root, "p")
         self.mine.withdraw("p/matrix", "I doubt it")
-        downgrade(self.mine, 11, keep_pools=True)
+        downgrade(self.mine, 11)
         self.study.value("solve8.threads", 9)
         new = self.take(to="new")
         with self.assertRaisesRegex(Error, "'p/solve8.threads'.*first import that version again"):
@@ -1023,7 +1036,7 @@ class BothSides(PartCase):
         for name in ("i", "j"):
             self.study.value(name, 1)
             self.mine.value(f"b/{name}", 2)
-        downgrade(self.mine, 11, keep_pools=True)
+        downgrade(self.mine, 11)
         with self.assertRaisesRegex(Error, "'b/i' was made here.*'b/j'.*no record of an import under b/"):
             self.bring("i", "j")
         self.assertEqual((self.mine.read("b/i"), self.mine.read("b/j")), (b"2", b"2"))
@@ -1360,6 +1373,115 @@ class RandomHistories(PartCase):
                             self.assertEqual(found["state"], "current", (name, case.history))
                         if found["state"] == "current" and found["bytes_available"]:
                             self.assertEqual(mine.read(f"p/{name}").decode(), case.value(name), (name, case.history))
+
+
+class Tags(PartCase):
+    """Tags in parts and imports. Ada tags in her study, and Bob imports it under ``b/``."""
+
+    def setUp(self):
+        super().setUp()
+        s = self.study
+        s.value("mesh", "coarse")
+        s.template("copy", ["sh", "-c", "cat {a:path} > {o}"], outputs=["o"])
+        s.use("copy", inputs={"a": "mesh"}, outputs={"o": "sol"}, name="solve")
+        s.use("copy", inputs={"a": "sol"}, outputs={"o": "plot"}, name="draw")
+        s.value("other", 1)
+        s.run()
+        s.tag("final", "plot", about="In the paper")
+        s.tag("old", "sol", "other", hide=True, about="Do not use")
+        self.mine = self.fresh()
+        self.turn = 0
+
+    def bring(self, *names):
+        self.turn += 1
+        return self.mine.import_study(self.take(*names, to=f"v{self.turn}").root, "b")
+
+    def of(self, name, study=None):
+        return (study or self.mine).records.tags_of(name)
+
+    def test_a_part_has_the_tags_of_what_it_takes_and_names_hidden_data(self):
+        part = self.take("plot")
+        self.assertEqual({n: self.of(n, part) for n in part.names()}, {"plot": ["final"], "sol": ["old"], "mesh": []})
+        self.assertEqual(part.tags(), {"final": {"items": 1, "hides": False, "about": "In the paper"},
+                                       "old": {"items": 1, "hides": True, "about": "Do not use"}})
+        self.assertEqual(self.report["hidden"]["included"], {"sol": {"tags": ["old"], "state": "current"}})
+        self.assertNotIn("hidden", self.study.extract(self.away / "seen", "mesh"))
+        self.assertEqual(self.take(to="all").names(), self.study.names())
+        self.assertEqual(sorted(self.report["hidden"]["included"]), ["other", "sol"])
+        with mock.patch("builtins.print") as out:
+            main(["--root", str(self.root), "extract", str(self.away / "text"), "plot"])
+        self.assertIn("Included although a tag hides it: sol (old; current)", out.call_args.args[0])
+
+    def test_a_condition_chooses_what_to_take(self):
+        report = self.study.extract(self.away / "a", select="final and current")
+        self.assertEqual((report["results"], report["selected"], list(report["hidden"]["included"])), (["plot"], 1, ["sol"]))
+        report = self.study.extract(self.away / "b", select="name:mesh or name:other")
+        self.assertEqual((report["results"], report["hidden"]["left_out"]), (["mesh"], 1))
+        report = self.study.extract(self.away / "c", select="old")
+        self.assertEqual((report["results"], report["hidden"]["left_out"]), (["sol", "other"], 0))
+        for options, why in ((dict(select="name:other"), "hidden by a tag .old"), (dict(select="failed"), "Nothing matches"),
+                             (dict(names=["plot"], select="final"), "not both")):
+            with self.assertRaisesRegex(Error, why):
+                self.study.extract(self.away / "none", **options)
+        self.assertFalse((self.away / "none").exists())
+        with mock.patch("builtins.print"):
+            self.assertEqual(main(["--root", str(self.root), "extract", str(self.away / "d"), "--select", "name:other",
+                                   "--include-hidden"]), 0)
+
+    def test_one_word_with_two_meanings(self):
+        self.mine.value("mine", 1)
+        self.mine.tag("final", "mine", about="Sent to Eve")
+        self.mine.tag("b/old", "mine", about="From before", hide=False)
+        report = self.bring()
+        self.assertEqual((self.of("mine"), self.of("b/plot")), (["b/old", "final"], ["b/final"]))
+        self.assertEqual({t: row["about"] for t, row in self.mine.tags().items()},
+                         {"final": "Sent to Eve", "b/final": "In the paper", "b/old": "From before"})
+        self.assertEqual(report["kept_tags"], ["b/old"])  # only a name under b/ can be taken, and then yours stays
+
+    def test_what_was_changed_about_their_tags_stays(self):
+        self.assertEqual(list(self.bring()["hidden"]["included"]), ["b/sol", "b/other"])
+        self.mine.untag("b/final", "b/plot")
+        self.mine.tag("b/old", hide=False)
+        self.mine.tag("good", "b/plot")
+        self.study.tag("final", "mesh")
+        report = self.bring()
+        self.assertEqual((self.of("b/plot"), self.of("b/mesh")), (["good"], ["b/final"]))
+        self.assertEqual((report["kept_tags"], self.mine.tags()["b/old"]["hides"]), (["b/final", "b/old"], False))
+        copy = self.take(study=self.mine, to="copy")
+        copy.import_study(self.away / f"v{self.turn}", "b")
+        self.assertEqual(self.of("b/plot", copy), ["good"])
+        self.study.untag("final", "plot", "mesh")
+        self.bring()
+        self.assertEqual(self.of("b/mesh"), [])
+        self.study.tag("final", "plot")  # she says it anew
+        self.bring()
+        self.assertEqual(self.of("b/plot"), ["b/final", "good"])
+        self.mine.remove_tag("b/final")
+        self.assertIn("b/final", self.bring()["kept_tags"])
+        self.assertNotIn("b/final", self.mine.tags())
+
+    def test_your_tags_stay_when_a_name_becomes_something_else_and_are_named_when_it_goes(self):
+        self.bring()
+        self.mine.tag("good", "b/plot", "b/other")
+        self.study.remove("other")
+        self.study.claim("other", "Now a claim")
+        self.study.remove("plot", cascade=True)
+        self.study.use("copy", inputs={"a": "sol"}, outputs={"o": "figure"}, name="draw")
+        report = self.bring()
+        self.assertEqual((self.of("b/other"), report["lost_tags"]), (["good"], {"b/plot": ["good"]}))
+
+    def test_a_study_of_format_12_keeps_its_tags(self):
+        downgrade(self.study, 12)
+        with praxic.open_study(self.root, read_only=True) as reader:
+            self.assertEqual((reader.records.version, sorted(reader.tags())), (12, ["final", "old"]))
+        part = self.take("plot")
+        self.assertEqual((self.study.records.version, part.records.version), (12, praxic.graph.records.VERSION))
+        self.assertEqual(self.of("sol", part), ["old"])
+        tags = self.study.tags()
+        self.study.value("new", 1)
+        self.assertEqual(self.study.records.version, 13)
+        with praxic.open_study(self.root) as again:
+            self.assertEqual((again.tags(), again.records.imported()), (tags, {}))
 
 
 class Interface(PartCase):

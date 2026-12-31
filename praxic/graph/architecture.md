@@ -9,6 +9,7 @@ Praxic work together is on the [project page](../../docs/architecture.md).
 | `records.py` | The three kinds of records, in memory and in SQLite |
 | `graph.py` | Declaring, tracing, and whether results are up to date |
 | `links.py` | Which output depends on which input, worked out from rules |
+| `select.py` | The language for choosing data. It parses conditions and knows nothing of the graph |
 
 ## Three kinds of records
 
@@ -59,6 +60,26 @@ digest counts. With `own` the command does see it. An operation that happened th
 
 Values may be results of the same batch. So a worker completes the command just
 before it starts it, and checks then that each value is text.
+
+## Tags
+
+`tag` holds the researcher's words and whether they hide data, `tagged` which data have
+them and who said so: an import by its prefix, or the researcher. Importing again
+replaces only its own entries. These tables sit beside the three kinds of records, and nothing that
+decides about a result, a recipe or a plan reads them. A tag goes with its data when these are removed.
+
+`Graph._matching` decides a condition in steps from cheap to expensive: names and
+tags, stored inputs, input files, and freshness only for data that are still undecided. A term
+that is not known yet counts as unknown, so `final and stale` never compares results
+without the tag.
+
+`select.asked` says by which words a datum matches, and only these can bring back hidden
+data. A word under `not` never does.
+
+`_aim` finds hidden data that have a problem and carry visible data. Views show them. With
+`acting` they stay out, because showing a problem is no permission to change something. That
+needs their states and one walk up from everything visible, and only when a
+hidden tag matches.
 
 ## The graph
 

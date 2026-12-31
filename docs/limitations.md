@@ -100,7 +100,7 @@ limits on CPUs, memory and concurrent jobs per user.
   names it. Withdraw it instead.
 - **Editing a file of another study in place** is no change here. Imported files stay in the folder they
   came from, so the next part brings its own version of the file.
-- **Imports from before format 12** were not recorded, so everything under their prefix counts as yours.
+- **Imports from before format 13** were not recorded, so everything under their prefix counts as yours.
   If anything differs there now, the next import is refused and names it. First import the version you
   have again, which records it. If you no longer have that version, use another prefix, or
   remove the named items. There is no command to adopt them.
@@ -298,6 +298,27 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Reusing an operation name** replaces the old operation without warning.
   Its previous results can lose their names. To keep them, use fresh output
   names and a new `--name` or omit `--name` and let Praxic choose one.
+- **Conditions cannot look at result contents, notes or graph relations**, such as
+  every score above 3 or everything that rests on a mesh. Use a table or `affects`
+  to find the names, then tag them.
+- **Templates cannot be tagged.** Tag what they made with `tag TAG -s template:NAME`.
+- **A tag has no history**, author or date. Put the reason in `--about`, or in a claim if
+  results should rest on it.
+- **Tags belong to a name, not to a version.** After a rerun with other inputs, `final` is still
+  there. Check the state, and `save` a version you want to freeze.
+- **Removing an operation leaves the values given inside it**, such as `solve-17.panels`. They
+  show up in views again even if a hidden tag was on the results. Remove them by name.
+- **Notes on imported tags do not follow the other study**, nor does whether they hide data. The first
+  import decides, so that your own choice is never replaced. `kept_tags` names those that differ. Use `tag base/TAG --about` to change it. If you clear it, the next import brings theirs.
+- **A result whose copy you dropped still counts as stored** in `save` and `drop`. Saving it fails, and
+  dropping it again frees nothing. Run it again first.
+- **An imported tag that you take off stays off**, until an import sees that the other study took it off
+  too. After that a new one arrives again. `kept_tags` in the report names it. To have it back, put
+  it on yourself with `tag base/TAG NAME`.
+- **A missing copy of a hidden result does not fail `save --check`.** A plain `save` does not write
+  it, and Praxic does not remember whether you saved it before you hid it. `not_checked` names it. Use `--include-hidden` in both if you save hidden results.
+- **Very long conditions are slow.** A thousand `name:` terms take about 7 seconds with 30,000
+  data. Give the names themselves, or tag them.
 - **`verify` checks the whole study.** To review one target, run `check TARGET`
   for freshness and `trace TARGET` for its inputs. To check only its stored copies,
   take it out with `extract` and run `verify` there.
@@ -308,8 +329,8 @@ limits on CPUs, memory and concurrent jobs per user.
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **Studies in formats 9 to 11** can be read. The first change makes them format 12,
-  which earlier versions refuse, so finish and collect their batches with the
+- **Studies in formats 9 to 12** can be read. The first change makes them format 13,
+  which earlier versions refuse. Finish and collect batches from before format 11 with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
   to keep the input.
