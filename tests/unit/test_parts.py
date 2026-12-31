@@ -1438,6 +1438,36 @@ class Tags(PartCase):
                          {"final": "Sent to Eve", "b/final": "In the paper", "b/old": "From before"})
         self.assertEqual(report["kept_tags"], ["b/old"])  # only a name under b/ can be taken, and then yours stays
 
+    def test_a_tag_you_add_to_other_data_is_named_until_they_agree(self):
+        self.bring()
+        self.mine.tag("b/old", "b/mesh")
+        self.assertEqual(self.bring()["kept_tags"], ["b/old"])
+        self.assertEqual(self.of("b/mesh"), ["b/old"])
+        self.study.tag("old", "mesh")
+        self.assertEqual(self.bring()["kept_tags"], [])
+
+    def test_a_tag_you_both_put_on_is_named_only_when_they_take_it_off(self):
+        self.bring()
+        self.mine.tag("b/old", "b/sol")
+        self.assertEqual(self.bring()["kept_tags"], [])
+        self.study.untag("old", "sol")
+        self.assertEqual(self.bring()["kept_tags"], ["b/old"])
+        self.assertEqual(self.of("b/sol"), ["b/old"])
+
+    def test_a_tag_on_data_outside_the_import_also_differs(self):
+        self.bring()
+        self.mine.value("mine", 1)
+        self.mine.tag("b/final", "mine")
+        self.assertEqual(self.bring()["kept_tags"], ["b/final"])
+
+    def test_an_unused_tag_is_named_when_it_comes_back(self):
+        self.study.tag("later", hide=True, about="Not ready")
+        self.bring()
+        self.mine.remove_tag("b/later")
+        self.assertEqual(self.bring()["created_tags"], ["b/later"])
+        self.assertEqual(self.mine.tags()["b/later"], {"items": 0, "hides": True, "about": "Not ready"})
+        self.assertEqual(self.bring()["created_tags"], [])
+
     def test_what_was_changed_about_their_tags_stays(self):
         self.assertEqual(list(self.bring()["hidden"]["included"]), ["b/sol", "b/other"])
         self.mine.untag("b/final", "b/plot")

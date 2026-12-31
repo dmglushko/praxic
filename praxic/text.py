@@ -522,6 +522,7 @@ def imported(r):
                        ("came_back", "Removed here, but there again now. Withdraw what should not count"),
                        ("no_longer_there", "Gone there, but still here"),
                        ("not_in_this_part", "From earlier imports, and not in this part"),
+                       ("created_tags", "Tags created by this import"),
                        ("kept_tags", "Tags that differ from theirs now and stay as they are here")):
         if r[key]:
             yield f"{label}: {_few(r[key])}"

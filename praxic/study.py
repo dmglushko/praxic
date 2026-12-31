@@ -1210,7 +1210,8 @@ class Study(Graph):
         (``came_back``), but what was withdrawn here stays withdrawn.
 
         Their tags come along under ``prefix/``, because their "final" need not be yours. Your own
-        tags stay, and so does what you changed about theirs (``kept_tags``).
+        tags stay. The report names tags the import creates (``created_tags``) and incoming tags
+        whose notes, visibility or assignments differ here (``kept_tags``).
         """
         return parts.bring(self, folder, prefix)
 

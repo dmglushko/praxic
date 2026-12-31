@@ -260,7 +260,7 @@ class _Copy:
         self.mine = {n: was for n in (*here.records.data, *here.records.ops) if (was := _shape(here, n, latest=self.latest))}
         self.kept, self.released, self.replaced, self.back = set(), {}, [], set()
         self.tagged = {name: {t: set(by) for t, by in tags.items()} for name, tags in here.records.tagged.items() if tags}
-        self.kept_tags, self.lost_tags = set(), {}
+        self.kept_tags, self.lost_tags, self.created_tags = set(), {}, []
 
     def write(self):
         self.here.records.require_current()
@@ -522,30 +522,39 @@ class _Copy:
                         here.attach(name, tag, source)
             elif own := sorted(tag for tag, sources in tags.items() if "" in sources):
                 self.lost_tags[name] = own
-        add, used = [], set()
+        incoming = {f"{prefix}/{tag}": row for tag, row in self.records.tags.items()}
+        wanted_by_tag = {tag: set() for tag in incoming}
+        add = []
         for name, row in self.source.items():
             wanted = {f"{prefix}/{tag}" for tag in there.tagged.get(row["name"], ())}
-            used |= wanted
+            for tag in wanted:
+                wanted_by_tag[tag].add(name)
             if name not in here.data:
                 continue
             has = {tag for tag, sources in here.tagged.get(name, {}).items() if prefix in sources}
             base = self.base.get(name, {}).get("tags", ()) if name in self.mine else ()
             off = wanted.intersection(f"{prefix}/{tag}" for tag in base) - has  # taken off here
-            self.kept_tags |= off.difference(here.tagged.get(name, ()))
             add += [(name, tag) for tag in wanted - has - off]
             for tag in has - wanted:
                 here.detach(name, tag, prefix)
         new = {tag for _, tag in add}
-        for tag, row in ((f"{prefix}/{tag}", row) for tag, row in self.records.tags.items()):
+        for tag, row in incoming.items():
             mine = here.tags.get(tag)
-            if mine is None and (tag in new or tag not in used):
+            if mine is None and (tag in new or not wanted_by_tag[tag]):
                 here.put_tag(tag, **row)
+                self.created_tags.append(tag)
             elif mine and row["about"] and not mine["about"]:
                 here.put_tag(tag, about=row["about"])
-            if here.tags.get(tag, row) != row:
-                self.kept_tags.add(tag)
         for name, tag in add:
             here.attach(name, tag, prefix)
+
+        # Compare what the researcher sees, regardless of who put the tag there.
+        actual = {tag: set() for tag in incoming}
+        for name, tags in here.tagged.items():
+            for tag in tags.keys() & incoming.keys():
+                actual[tag].add(name)
+        self.kept_tags = {tag for tag, row in incoming.items()
+                          if here.tags.get(tag) != row or actual[tag] != wanted_by_tag[tag]}
 
     def _check(self):
         """Theirs and what stayed here must fit together."""
@@ -678,7 +687,7 @@ class _Copy:
                 "came_back": plain(self.back), "gone": gone, "no_longer_withdrawn": sorted(
                     n for n, was in self.mine.items() if was.get("withdrawn") is not None
                     and here.records.data.get(n, {}).get("withdrawn") is None),
-                "kept_tags": sorted(self.kept_tags), "lost_tags": self.lost_tags,
+                "kept_tags": sorted(self.kept_tags), "lost_tags": self.lost_tags, "created_tags": sorted(self.created_tags),
                 **({"older": {"taken": self.taken, "last": last}} if self.taken < last else {})}
 
 

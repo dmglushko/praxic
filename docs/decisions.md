@@ -824,6 +824,9 @@ nothing new. Without names it copies the whole study. It keeps the promise
 - **A tag of theirs that you took off stays off.** Other things that were removed here come back, since they may be
   needed or are how a refusal is resolved. Neither holds for a tag. Your own tags stay also if the
   name becomes something else, and `lost_tags` names them if it goes.
+- **An unused tag can come back** (2026-12-31). We remember assignments by data name, so we cannot tell
+  a deleted unused tag from a new one. We list both in `created_tags`. Revisit storing a separate
+  history for tags if researchers need to keep unused tags out across imports.
 - **A part of the whole study includes hidden data, and one chosen by a condition does not** unless asked. Hiding is
   for views, and a copy of everything that lacks something would surprise. What a result rests on comes along
   either way. `hidden` in the report names both what was left out and what is included.

@@ -283,6 +283,8 @@ limits on CPUs, memory and concurrent jobs per user.
 
 ## The record
 
+- **An unused tag you delete can come back** when you import the whole study again.
+  Check `created_tags` and use `praxic remove --tag base/TAG` to remove it again.
 - **`NaN` and infinities** are not JSON numbers, so `praxic --json list` shows them
   as null with a warning. Use text, `--csv`, Python or `praxic read RESULT` to see
   them. To retain all digits when reading JSON in Python, use
