@@ -37,6 +37,7 @@ venv/bin/praxic --root /tmp/rod affects solver.py
 ## Documentation
 
 - **[Guide](praxic/guide.md)**: how to use Praxic, from the first run to a proof
+- [Let results choose the next steps](praxic/guide.md#let-results-choose-the-next-steps) and run them unattended
 - **[Machine adapter prototype](examples/machines/README.md)** for trying a new scheduler or workstation
 - **[Architecture](docs/architecture.md)**: how it works inside
 - **[Decisions](docs/decisions.md)**: why it is this way

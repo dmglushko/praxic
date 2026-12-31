@@ -40,6 +40,16 @@ def _model(study, select, include_hidden):
             **({"run": _run(study, row["name"], run)} if run else {}),
         })
     links, cut = Links(study), {}
+    for node in nodes:
+        # A value that only its own step uses is shown on top of it. The step has the arrow.
+        name, step = node["id"], links.step(node["id"])
+        if step and not study.producer(name) and not study.is_part_of_step(name):
+            node["root"] = False
+            if step["chosen"] not in drawn:
+                cut[name] = {"from": [step["chosen"]], "to": []}
+                continue
+            edges[step["chosen"], name] = "chose"
+            outputs[name] = {"follows": [step["chosen"]], "uses": [step["chosen"]]}
     for op in study.operations():
         if drawn.isdisjoint(op["outputs"].values()):
             for name in op["outputs"].values():
@@ -75,6 +85,11 @@ def _model(study, select, include_hidden):
                 else:  # replaced for at least one output
                     edges[used, op["name"]] = "skipped"
                     edges[followed, op["name"]] = "used"
+            if "chosen" in op and op["chosen"] not in drawn:
+                cut.setdefault(name, {"from": [], "to": []})["from"].append(op["chosen"])
+            elif "chosen" in op:
+                entry["follows"].append(op["chosen"])
+                edges.setdefault((op["chosen"], op["name"]), "chose")
     for name, sides in cut.items():
         outputs.setdefault(name, {"follows": [], "uses": []})["cut"] = {
             side: list(dict.fromkeys(names)) for side, names in sides.items()}

@@ -23,6 +23,13 @@ Extracting from an older study with an unread failure no longer reports
 an archived pool as unfinished. The original study still needs the old
 version to deliver that failure before an upgrade.
 
+A reviewer found that removing or changing the first step of a shared failed
+command made `check` lose the reason for the second step's failure. The
+implementation agent reproduced this and checked that the second step now
+shows the error, its log and the work it blocked. Tests with stand-ins also
+covered an unattended decision on an installed adapter, cancellation and
+correction of a supplier, and a disputed job number.
+
 ## Third adapter review, 31 December 2026
 
 All three reviewers wrote working adapters. The DelftBlue trial passed
@@ -1182,3 +1189,5 @@ installed `7c4bc26`. Times below are approximate seconds since opening the guide
 | 30 Dec, batch cost judge | Expected to match repetitions in a second release by job ID alone. | The exported fixture and all four shared trials matched byte for byte. Additional measurements remained distinct. |
 | 30 Dec, batch audit judge | Seventeen selected exports matched. An older global check described two failed tests as unrun. | Read the archives to verify both attempts. Current checks report collected failures with batch and log details. |
 | 30 Dec, DelftBlue tester, cluster study | Wanted to know if pools kept in the study database hold on real Slurm. | Six parts passed on `43863fb` with CPU, A100 and V100 jobs. Killed the client after Slurm accepted the second job. The next `collect` found its ID, the same work was refused meanwhile and nothing was sent twice. Hid the manifest of an ended pool. Only its own work waited, and its result was imported once the file was back. |
+| 31 Dec, unattended workflow reviewer | A shared failure ran again after reuse. Cancellation stopped a different command, an unused template hid a withdrawn claim, and a failed restoration lost its cause. | Recorded limits with the failed command and checked final reports against the work still needed. Added histories for all four cases. |
+| 31 Dec, unattended workflow reviewer | Changing or removing one step repeated a shared failure. A pool from main failed collection when a shared step lacked limits. | Each step now remembers its own request. Checked both orders of limits and collected pools from both versions of main with the Slurm stand-ins. |

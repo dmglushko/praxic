@@ -149,6 +149,174 @@ Traces follow the **current** declarations, while `check` compares full digests
 against what actually ran. Copy the study before editing source if you want to
 preserve the exact build graph.
 
+## Let results choose the next steps
+
+A command can decide what to compute next. It writes a JSON list of steps, and its
+template says which output that is. Praxic declares the steps, runs them, and goes
+on until a decision is an empty list.
+
+This refines a mesh until the error is small enough. `solve.py` writes
+`{"panels": 10, "error": 0.1}`, and `refine.py` holds the rule:
+
+```python
+import json, sys
+
+solution, tolerance, following = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+found = json.load(open(solution))
+n = 2 * found["panels"]
+steps = [] if found["error"] <= tolerance else [
+    {"use": "solve", "name": f"solve-{n}", "inputs": {"code": "solve.py"},
+     "values": {"panels": n}, "outputs": {"solution": f"solution-{n}"}},
+    {"use": "refine", "name": f"refine-{n}",
+     "inputs": {"rule": "refine.py", "solution": f"solution-{n}", "tolerance": "tolerance"},
+     "outputs": {"next": f"next-{n}"}}]
+json.dump(steps, open(following, "w"))
+```
+
+```bash
+praxic file solve.py
+praxic file refine.py
+praxic value tolerance 0.02
+praxic template solve "python3 {code:path} {panels:value} {solution}" -o solution
+praxic template refine "python3 {rule:path} {solution:path} {tolerance:value} {next}" \
+  -o next --chooses next
+praxic use solve --name solve-10 -i code=solve.py -i panels:=10 -o solution=solution-10
+praxic use refine --name refine-10 -i rule=refine.py -i solution=solution-10 \
+  -i tolerance=tolerance -o next=next-10
+praxic run next-10         # goes on to solve-20, solve-40 and solve-80
+praxic trace solution-40   # shows "chosen by next-20", which rests on refine.py and solution-20
+```
+
+In Python use `study.template(..., outputs=["next"], chooses="next")`.
+
+**To compare branches**, give a rule all their scores as inputs and let it name the
+step for the best one. Always call that step and its output the same, whichever branch wins:
+
+```json
+[{"use": "report", "name": "finish", "inputs": {"solution": "solution-b"}, "outputs": {"report": "best"}}]
+```
+
+`best` then exists after the first run and you can build on it. If another branch wins
+later, `best` is computed again from that one. The same helps at the end of a refinement.
+
+**To start one rule from several cases**, give it a prefix as an input, such as
+`-i 'case:="steep"'`, and put it before every name that it writes (`steep-solve-20`).
+Each name belongs to one decision, so without a prefix the second case is refused.
+
+- **A step** says what `use` needs. `inputs` name data, and `values` are contents,
+  like `:=`. Give each step its own `name` and `outputs`, for example with the number of
+  panels. A step can be a decision again, as above. Templates and shared
+  inputs have to be declared before. Give each file of a folder input by itself
+  (`"parts/a.csv"`).
+- **If something changes**, the next run asks the rule again. The same
+  choice repeats nothing else. Steps that are no longer wanted get the state `no
+  longer chosen`, and what you built on them is `unsupported`. This includes the
+  `values` of such a step. Their results stay until you `remove STEP --cascade`, and are
+  used again if the rule comes back to them. To keep a step whatever the
+  rule says, declare it yourself with the same `use`.
+- **If you withdraw a decision** or something it rests on, its steps do not run until you
+  restore it.
+- **`run` exits `0`** only if nothing failed and everything you named is up to date. A named claim
+  that needs review or a withdrawn input gives `1`, as with `follow`. **Without names** both
+  exit `0` once everything that they can run is done, so `praxic run && praxic prove FOLDER` works.
+  They still list claims that need review and what is withdrawn, also values and claims that no step
+  uses. A rule on a template counts as a use only if a step inherits it.
+  Ask `praxic check` if the whole study is up to date.
+- **`plan`** lists steps under "Waits for a decision" while a new decision could
+  still drop them. They do not run before that.
+- **If a rule fails**, its log is in the report like for any command, and other branches
+  go on. If it writes something that Praxic cannot declare, no step of it is
+  declared, and the decision is `not followed` until you fix the rule. The run exits `1`,
+  also if you only named a later result.
+- **If a step cannot be prepared**, for example because its program is not installed, a local
+  `run` stops with exit `2` before it starts any other step of that round.
+- **A rule cannot change what it rests on**, such as its own step or the result it read.
+  It also cannot take an output with a result away from a step. Give the changed step a new
+  name for that.
+- **A search that never ends** stops after 100 steps from one decision that you declared.
+  Declare the template again with `--limit 500` to allow more, then run again.
+
+### Keep it going without you
+
+`praxic run` has to stay alive, because it reads each decision and starts what
+follows. For submitted jobs use `follow`, which takes the job options of `submit`:
+
+```bash
+praxic follow next-10 --cores 4 --minutes 120 --partition compute
+```
+
+Use `--machine NAME` for an installed adapter. You can use `--select` and
+`--include-hidden` as with `run`. The selection uses what is in the study
+when `follow` starts. It keeps those targets and follows their decisions.
+To preview the first jobs or repeat work
+even if it is current, use `submit --dry-run` or `submit --fresh` respectively.
+You can name a step once the decision has declared it. Until then name the
+decision itself.
+
+`follow` is a small process on the host where you would call `submit`. It looks every 30
+seconds (`--every`), gives new steps to jobs that are still there, submits new jobs
+otherwise, and ends when nothing is left to do. The jobs wait two minutes for new
+steps (`--idle-seconds`), and you pay for that.
+
+| Exit | Meaning | What to do |
+| --- | --- | --- |
+| `0` | Everything you named is up to date. Without names, everything that can run is done | |
+| `1` | It ended without that. Something failed, was dropped or withdrawn, needs your review or may still be running | Read the report |
+| `2` | It was refused, crashed or gave up, for example because Slurm did not answer or the disk was full for ten minutes | Fix it if needed and start it again |
+
+If it dies, the jobs finish the work they have and nothing is lost. Start the
+same command again and it takes over the same jobs. A user service does this for you:
+
+```bash
+systemd-run --user --unit=refine --working-directory="$PWD" --setenv=PATH \
+    -p Restart=on-failure -p RestartPreventExitStatus=1 -p RestartSec=60 \
+    -p StartLimitIntervalSec=30min -p StartLimitBurst=5 \
+    "$(command -v praxic)" follow next-10 --cores 4
+journalctl --user -u refine
+```
+
+It starts again after a crash or exit `2`, but not if it is refused five times in a row. Every
+`praxic` command exits `2` after a crash, so `1` is always an answer. **To end the study for good**,
+first stop the service (`systemctl --user stop refine`), then run `praxic cancel POOL`.
+**It ends when you log out** unless `loginctl show-user "$USER" -p Linger` says `yes`. Turn
+that on with `loginctl enable-linger`. If your site does not allow it, ask the administrators.
+
+- **Failed work** is not tried again until you change it or `submit` it yourself, also not
+  as a step with another name. When steps share a command, its failure counts
+  for the inputs it actually received and each step's requested limits.
+  Each step remembers the attempt even if you remove another step or a
+  decision swaps their inputs. Reusing a result can clear the failure mark
+  on that result without making `follow` retry the failed command.
+  The report names the command that failed even if you asked only for another
+  step that needs the same work. A command running when its job ended,
+  for example at walltime, gets three allocations. Steps that had no turn yet
+  do not count. A restarted follower counts from zero.
+- **A step that cannot start** counts as failed, and the others go on. Examples are a step too large
+  for the job options, a program that is not installed or a deleted input file.
+- **Your own pools stay yours.** `follow` waits for work that you submitted, but adds
+  nothing to those pools and does not close them. It closes its own when it ends.
+  If a step already waits for another batch, `follow` watches both and can supply
+  a corrected input without submitting the waiting step again. If the input
+  fails, `awaits` says which work it blocked. Fix the command or submit it
+  again yourself before restarting `follow`.
+- **If the machine does not answer**, it says `Waiting` and submits nothing until it does.
+- **If `sbatch` itself fails**, a job may exist all the same. Its steps stay reserved, so nothing
+  runs twice, and `follow` keeps looking for the job. If only such steps are left for ten
+  minutes, it exits `1` and names the pool. Look with `squeue`, and if there is no such job,
+  run `praxic collect POOL --confirm-ended` and start again.
+- **If Slurm refuses the job options**, also of only one of several jobs, it stops at once with
+  exit `2`. If you only reached a limit on your jobs, it closes its own idle jobs and tries again,
+  as long as a job that it needs still works and for ten minutes after that.
+- **After `praxic cancel POOL`** the follower stops too. If you start it again, it continues. If the
+  pool is one that you submitted, it stops only if the next plan would start
+  the unfinished work again. A step that can use another command's result
+  can still go ahead with that command.
+
+For a local run, let the service execute
+`sh -c 'praxic collect; praxic run next-10'`, because the first `run` after a crash only
+reports what was interrupted. `run` does not wait `--idle-seconds` in a round with a decision.
+See [the limits](../docs/limitations.md#results-that-choose-the-next-steps).
+
 ## Check, trace, and compare
 
 An operation name selects all its outputs for `run` or `trace`. Reusing one
@@ -194,6 +362,9 @@ Use explicit data names to drop bytes or withdraw or restore data.
 - `assumptions` lists assumptions. `withdraw NAME "reason"` invalidates data
   until `restore NAME`. Use `remove NAME` for unused declarations and
   `remove --template NAME` to retire a template for new operations.
+  Values written inside a chosen step go with that step. For steps declared
+  by hand they stay. To declare the step again use the saved name, for
+  example `-i n=work.n`, or remove that value first.
 - `praxic view graph.html` exports an interactive graph.
 - Freeze any notes or predictions declared as inputs so later edits do not
   invalidate earlier runs.
@@ -212,14 +383,14 @@ praxic check -s 'not dead-end'
 ```
 
 `--select CONDITION` (`-s`, in Python `select="final and stale"`) takes the
-place of names in `list`, `check`, `plan`, `run`, `submit`, `add`, `save`, `drop`,
+place of names in `list`, `check`, `plan`, `run`, `submit`, `follow`, `add`, `save`, `drop`,
 `remove`, `trace`, `affects`, `withdraw`, `restore`, `view`, `tag` and `untag`. It
 means the same in all of them. Give it as one text, quoted if it has spaces.
 
 | In a condition | Matches |
 | --- | --- |
 | `final` | data with this tag |
-| `current`, `assumed`, `not-run`, `out-of-date`, `waiting`, `needs-review`, `withdrawn`, `unsupported`, `missing` | the state in `check`, with hyphens |
+| `current`, `assumed`, `not-run`, `out-of-date`, `waiting`, `needs-review`, `withdrawn`, `unsupported`, `missing`, `not-followed`, `no-longer-chosen` | the state in `check`, with hyphens |
 | `stale` | everything not up to date: any state except `current` and `assumed`. This is what makes `check` fail |
 | `failed`, `blocked` | the last attempt, even if an earlier result is still current. Without an earlier result this is the state, instead of `not-run` |
 | `pending`, `queued`, `running` | work in a pool. `pending` includes finished work awaiting collection |
@@ -502,7 +673,8 @@ and resubmit unfinished targets.
   before any command starts, leaving `failed` empty.
 - Finished and failed batches, also local ones, archive full logs and
   `report.json` under `.praxic/history/BATCH`. For failures, `logs` names the
-  files and `executions` has the exit status, timing and host. For successful
+  files, `executions` has the exit status, timing and host, and `interrupted` names what was
+  running when the workers ended. For successful
   runs, use `praxic show RESULT`.
 - `run` and `submit` auto-collect and stop once for a new failure or an
   uncertain submission. With targets, only problems those targets depend on
@@ -605,8 +777,8 @@ The second report lists the operation and its batch under `awaits`.
   up, for example because its job is still in the Slurm queue, submit the target again.
   Only the corrected input runs, also if other operations make it now. `elsewhere` names the batch
   that has the rest, and `feeds` lists what will use the new results. `run` then exits with `1`, because your
-  target is not done yet. In Python `succeeded` is about the work of this batch and can be
-  true here. Look at `current` and `elsewhere` to see whether the target is done.
+  target is not done yet. In Python `run` returns `succeeded=False` in this case.
+  Use `follow` to wait for the other batch.
   If the waiting batch gave up an input at the same moment, its work is under `unreached` and the
   command exits with `1`. Collect that batch and submit the target again.
   Jobs in the queue were only held back until the failed attempt ended. They can now start before the
@@ -651,6 +823,7 @@ praxic --json collect "$POOL"    # repeat until running is false
 For `praxic run coarse --idle-seconds 120`, use the same commands in another
 terminal. In Python, use `study.submit(..., idle_seconds=120)["pool"]`,
 `study.add(pool, "fine")` and `study.close_pool(pool)`.
+If a rule can decide instead of you, [use `follow`](#keep-it-going-without-you).
 
 - **By default workers leave when the work runs out**, so you can only add
   while something is running or pending. A positive `--idle-seconds` keeps
@@ -750,7 +923,7 @@ portable; do not use `SLURM_JOB_ID` to detect whether you are on a cluster
 - `praxic drop NAME...` deletes result bytes while keeping their graph nodes;
   `praxic clean` removes unreferenced earlier runs. Finish collecting all
   batches before `drop` or `clean`.
-- In Python, finish `with study.edit():` before calling `run`, `submit`, `add`,
+- In Python, finish `with study.edit():` before calling `run`, `submit`, `follow`, `add`,
   `close_pool`, `collect`, `cancel`, `clean`, or `drop`, because a database rollback cannot
   undo filesystem changes or cluster jobs.
 - `praxic path NAME` prints a checked file path. Python returns a string.
@@ -788,6 +961,12 @@ A [condition](#choose-data-by-tag-and-state) works too: `praxic extract /tmp/pap
   results. Jobs and waits stay in the original study. Run the missing steps in the part or import a later copy.
 - Your files are copied as they are now. If one changed after the run, the part also
   has the bytes that the run used. Files from outside the study go under `outside/`.
+- A step brings the decision that chose it, the rule and its limit. A decision
+  brings the steps it chose, including earlier ones it no longer wants.
+  Each step keeps its last failed command, inputs, limits and available log.
+  A future choice might need other data or templates. Include them too or
+  extract the whole study. After import the rule looks up names and declares
+  steps under the import prefix, even when it runs again.
 - An operation brings all its results. A proof brings everything that its `Praxic.lean` exports, since it
   does not compile without them. Then `praxic prove` works in the part too.
 - `extract` exits with 0 once the folder is written, even if something is missing. For a script, use the
@@ -807,9 +986,10 @@ In Python: `study.extract("/tmp/review", ["safe"])`.
 
 **Close and collect every pool with the old version before switching.** A first listing can miss an older pool that has
 no recorded ID. Stop edits and new work in all studies, including nested
-ones. Keep both versions installed separately. Reading a study in formats 9 to 13 leaves
-it unchanged. The first write upgrades it to format 14. Older workers cannot run
-the new batches (format 11).
+ones. Keep both versions installed separately. Reading a study in formats 9 to 14 leaves
+it unchanged. The first write upgrades it to format 15. Older workers cannot run
+the new batches (format 12). Use the original checkout for studies from the
+separate machine adapter and decision prototypes.
 
 1. On the original host, use the submitting version. Save `--json status`
    and job receipts. Close open pools and wait. Verify each ID on its machine

@@ -104,7 +104,9 @@ stdout. For a service with an API you can return a JSON object and implement
 - A ticket is one printable string without whitespace or a leading hyphen.
   `123[4].server` works. It must identify this one request until collection.
   Raise `praxic.workflow.machines.Rejected` only for an unambiguous refusal.
-  For every uncertain reply, including a timeout, raise another exception.
+  If a limit can pass when other jobs end, `Rejected(reason, later=True)`
+  lets `praxic follow --machine NAME` wait and try again. Otherwise it stops
+  on a refusal. For every uncertain reply, including a timeout, raise another exception.
   Never retry a submission in the adapter.
 
 For example, a service can reject a request before accepting any work.

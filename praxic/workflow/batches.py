@@ -179,10 +179,10 @@ class Batches:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._issues[pool] = f"Pool {pool.name} needs attention: {exc}"
 
-    def register(self, batch, operations, *, owner=None, machine=None):
+    def register(self, batch, operations, *, owner=None, machine=None, follower=None):
         """List a new pool before its first worker or submission can start."""
         with self.state.edit():
-            self.state.add_pool(batch.name, owner=owner, jobs=None if owner else [], machine=machine)
+            self.state.add_pool(batch.name, owner=owner, jobs=None if owner else [], machine=machine, follower=follower)
             self.state.add_batch(batch.name, batch.name, 0, operations, admitted=True)
 
     def progress(self):
@@ -246,7 +246,10 @@ class Batches:
         held = self._held(operations)
         for batch, (pool, names) in held.items():
             parts = self._read(pool)
-            folder = next(f for f in parts if f.name == batch)
+            folder = next((f for f in parts if f.name == batch), None)
+            if folder is None:
+                raise Error(f"Batch {batch} did not reach its workers yet, but holds {', '.join(sorted(names))}. "
+                            "Try again")
             _check_publications(pool, folder, parts[folder])
             view = Pool(pool, parts[pool], parts.departed, self.state.active()[pool.name]).resolve()
             raise Error(f"Batch {batch} is still working on {', '.join(sorted(names))}. "
@@ -258,6 +261,22 @@ class Batches:
         for operation, (pool, batch) in self.state.holders(operations).items():
             held.setdefault(batch, (self.path(pool), set()))[1].add(operation)
         return dict(sorted(held.items()))
+
+    def under_way(self):
+        """(operation, its command, the results of its batch so far) for all commands that a pool still holds.
+
+        A step that shares the command of another is not listed, because its own inputs are not used.
+        """
+        for name, record in self.state.active().items():
+            try:
+                parts = self._read(self.path(name))
+            except Error:
+                continue  # Its operations stay reserved under their own names.
+            for folder, manifest in parts.items():
+                held = record.batches[folder.name].reserved if folder.name in record.batches else ()
+                results = engine.results(folder, manifest) if held else {}
+                for operation in held & manifest["tasks"].keys() if held else ():
+                    yield operation, manifest["tasks"][operation], results
 
     def pool(self, name):
         pool = self.path(name)
@@ -397,6 +416,11 @@ class Batches:
                 if log.open:
                     found.append((pool, name, log))
         return found
+
+    def waiting_for(self, operations):
+        """Inputs that active batches with these operations still need from another batch."""
+        batches = {batch for _, batch in self.holding(operations).values()}
+        return {supplies.data_of(wait) for _, batch, log in self._waiting() if batch in batches for wait in log.open}
 
     def redirect(self, present):
         """Point open waits at the value that they need, or at the batch that computes it now.
@@ -661,8 +685,10 @@ class Batches:
             if not isinstance(exc, Error):
                 raise
             if known:
-                raise Error(f"{exc}. Already submitted {', '.join(known)}. "
-                            f"Run praxic collect {batch.name}") from None
+                told = f"{exc}. Already submitted {', '.join(known)}. Run praxic collect {batch.name}"
+                if isinstance(exc, machines.Rejected):
+                    raise machines.Rejected(told, later=exc.later) from None
+                raise Error(told) from None
             if not isinstance(exc, machines.Rejected):
                 raise
             # A definite refusal of the first request ends the entire allocation.
@@ -672,7 +698,7 @@ class Batches:
                 self.state.update(batch.name, submitter=None)
                 report = self._collect(bring_in, {batch: self._read(batch)})[batch.name]
                 self._acknowledge(batch.name, _problems(batch.name, report))
-            raise Error(f"{exc}. See praxic collect {batch.name}") from None
+            raise machines.Rejected(f"{exc}. See praxic collect {batch.name}", later=exc.later) from None
         finally:
             done()
             self.state.update(batch.name, submitter=None)
@@ -1056,6 +1082,7 @@ class Batches:
                     continue
                 raise self._interrupted(reports, exc, batch) from None
             if view.unknown:
+                report["unknown"] = view.unknown
                 report.setdefault("warnings", []).append(view.unknown)
                 if view.pending:
                     report["unconfirmed"] = view.pending
@@ -1179,6 +1206,7 @@ def _problems(name, report):
     for batch, part in [(name, report), *report.get("additions", {}).items()]:
         if part.get("worker_conflicts"):
             keys.update((batch, op, "worker conflict") for op in part["operations"])
+        keys.update((batch, op, "not followed") for op in part.get("not_followed", ()))
         for state in ("failed", "blocked", "unfinished"):
             # Each failed command carries the notice for its descendants.
             # Independent failures still have their own keys.
@@ -1210,7 +1238,8 @@ def summarize(report, *, pool_running=None):
                                              for state in batch["operations"].values()))
     report["succeeded"] = (
         not (running or report["failed"] or report["blocked"] or report["unfinished"]
-             or report.get("worker_conflicts") or report.get("missing_pool"))
+             or report.get("elsewhere") or report.get("unreached")
+             or report.get("not_followed") or report.get("not_chosen") or report.get("worker_conflicts") or report.get("missing_pool"))
         and all(part["succeeded"] for part in additions)
     )
 
@@ -1418,7 +1447,7 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims, us
             for key in ("ran", "blocked"):
                 names = set(report[key]) | done.intersection(previous[key])
                 report[key] = [n for n in manifest["order"] if n in names]
-            for key in ("failed", "executions", "work_files"):
+            for key in ("failed", "executions", "work_files", "chosen", "not_followed"):
                 for name, value in previous.get(key, {}).items():
                     if name in done:
                         report.setdefault(key, {})[name] = value
@@ -1436,6 +1465,8 @@ def _report(state, pool, batch, manifest, bring_in, running, release, claims, us
                               if name in report["failed"] or name in missing}
             report["worker_logs"] = logs.get("slurm", []) + logs.get("worker", [])
         if not running and report["unfinished"]:
+            begun = {claim.partition(".")[0] for claim in os.listdir(batch / "claims")}
+            report["interrupted"] = [n for i, n in enumerate(manifest["tasks"]) if n in missing and str(i) in begun]
             if (pool / "cancel").exists():
                 report["stopped"] = "Some results are missing. The pool also received a cancellation request"
             else:

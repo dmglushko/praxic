@@ -47,6 +47,10 @@ def reason_line(reason):
         return f"no file at {reason['missing']}. If it moved: praxic file NAME PATH"
     if "lost" in reason:
         return "its stored contents were deleted. Declare it again"
+    if "not_followed" in reason:
+        return reason["not_followed"]
+    if "no_longer_chosen_by" in reason:
+        return f"{reason['no_longer_chosen_by']} does not choose it any more"
     if "rests_on" in reason:
         if reason["which_is"] == NOT_RUN:
             return f"no collected result for {reason['rests_on']}"
@@ -226,10 +230,15 @@ def trace(r, *, levels=None):
     if r["steps"]:
         yield "Steps, newest first:"
     for name, step in r["steps"].items():
-        rests_on = [*step["rests_on"], *([f"{step['left_out']} hidden"] if "left_out" in step else [])]
-        yield f"  {name} <- {step['operation']}: {', '.join(rests_on)}"
+        if step["kind"] == "value":
+            yield f"  {name} = {_short(step['contents'])}"
+        else:
+            rests_on = [*step["rests_on"], *([f"{step['left_out']} hidden"] if "left_out" in step else [])]
+            yield f"  {name} <- {step['operation']}: {', '.join(rests_on)}"
         if further := step.get("through_hidden"):
             yield f"      through what is hidden: {', '.join(further)}"
+        if "chosen_by" in step:
+            yield f"      chosen by {step['chosen_by']}"
         for skip in step.get("skipped", ()):
             yield f"      {skip['because']} stands in for {skip['input']}"
         for item in step.get("does_not_count", ()):
@@ -312,13 +321,28 @@ def _undone(waits):
     return {name: wait for name, wait in waits.items() if wait["state"] != "supplied"}
 
 
+def _choices(r):
+    for name, choice in r.get("chosen", {}).items():
+        yield f"{name} chose " + (", ".join(choice["steps"]) or "to stop") + "".join(
+            f". {label}: {', '.join(choice[key])}" for key, label in
+            (("changed", "Declared differently than before"), ("dropped", "No longer chosen")) if key in choice)
+    for name, why in r.get("not_followed", {}).items():
+        yield f"FAILED {name}: {why}"
+    if r.get("not_chosen"):
+        yield (f"Cannot bring up to date: {', '.join(r['not_chosen'])}. A decision chose this step, or one that "
+               "it needs, and does not any more. Declare the step yourself with praxic use if you still want it")
+
+
 def run(r):
     yield from _warnings(r)
     if r["ran"]:
         yield f"Ran {', '.join(r['ran'])}" + (
-            f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 else "")
+            f" ({r['seconds']} s, at most {r['at_once']} at once)" if len(r["ran"]) > 1 and "seconds" in r else "")
     if r["reused"]:
         yield f"Reused results for {', '.join(r['reused'])}"
+    yield from _choices(r)
+    if "not_restored" in r:
+        yield f"Still up to date, but the deleted contents could not be made again: {', '.join(r['not_restored'])}"
     for name, failure in r["failed"].items():
         yield f"FAILED {name}: {failure['error']}"
         for key, value in failure.items():
@@ -338,15 +362,19 @@ def run(r):
     for name, paths in r.get("logs", {}).items():
         yield f"  {name}: " + (", ".join(paths) if paths else "No command log was created")
     yield from _additions(r)
-    if "archive" in r:
+    if len(r.get("archives", ())) > 1:
+        yield f"Logs and reports of {len(r['archives'])} rounds in {r['archives'][0]} to {r['archives'][-1]}"
+    elif "archive" in r:
         yield f"Logs and report in {r['archive']}"
     if not r["succeeded"]:
-        if r["current"]:
+        if r["current"] and "not_restored" not in r:
             yield "The earlier results are still there and up to date."
     elif r["current"]:
         yield "Up to date." if r["ran"] or r["reused"] else "Nothing to do. Up to date."
     elif not (r["ran"] or r["reused"] or r["problems"]):
         yield "Nothing to do for what is not hidden. Some hidden results are not up to date."
+    else:
+        yield "Everything that can run is done. This is not up to date:"
     yield from _problems(r["problems"])
 
 
@@ -414,6 +442,9 @@ def plan(r):
         yield f"Would run {', '.join(r['run'])}" if r["run"] else "Nothing to run."
     yield from _attempts(r)
     yield from _work_files(r)
+    yield from _choices(r)
+    if r.get("undecided"):
+        yield f"Waits for a decision: {', '.join(r['undecided'])}"
     if r["reused"]:
         yield f"Reuses {', '.join(r['reused'])}"
 
@@ -676,7 +707,7 @@ def show(result):
 
 FORMATS = {
     "status": status, "check": check, "trace": trace, "affects": affects, "withdraw": affects,
-    "assumptions": assumptions, "run": run, "plan": plan, "list": listing, "compare": compare,
+    "assumptions": assumptions, "run": run, "follow": run, "plan": plan, "list": listing, "compare": compare,
     "verify": verify, "extract": extract, "path": path, "save": save, "ignore": said, "depend": said, "map": map_,
     "inherit": map_, "import": imported, "collect": collect, "add": add, "submit": submit, "show": show,
     "tag": tag, "untag": tag, "tags": tags,

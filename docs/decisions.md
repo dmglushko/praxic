@@ -416,7 +416,11 @@ Format 11 (2026-12-30) adds the [state of the pools](../praxic/workflow/decision
 Format 12 (2026-12-30) adds [tags](#r65-one-condition-for-tags-and-states-2026-12-30).
 Format 13 (2026-12-31) adds the record of [what imports brought](#r67-a-part-of-a-study-is-a-study-2026-12-30).
 Format 14 adds the [machine](#r69-prototype-machine-adapters-2026-12-30) of a pool.
-Formats 9 to 13 can be read. The first change preserves tags and import records where they exist.
+Format 15 adds [decisions](#r70-a-decision-is-a-result-that-names-steps-2026-12-30) and records which pools a follower owns.
+Formats 9 to 14 can be read. The first change preserves tags and import records where they exist.
+We refuse the separate prototypes that used 12 for machines or 12 and 13 for decisions.
+The same numbers mean different things there. Batch format 12 records each step's own
+request and the inputs it shares, alongside waits and machine settings.
 An open pool or an unread failure prevents the upgrade. Finish and collect with the submitting
 version first, because its workers and batches must agree on their format.
 
@@ -581,7 +585,7 @@ know nothing of each other, while a study that chooses its next step from a resu
 needs both. The planned workflow promise `dynamic-expansion` described only
 the execution half: operations appear while a workflow runs. What a researcher
 needs is also to see why they appeared, and to learn when that choice no longer
-holds. Only the graph can say that. It is now the planned project promise
+holds. Only the graph can say that. It is now the project promise
 `results-choose-next-steps`, and the goal says that such a choice belongs in the graph.
 
 The planner and the workers may talk to each other, but the graph alone decides
@@ -591,8 +595,8 @@ is gone. What it gave a researcher is part of `no-repeated-work`, which keeps it
 
 `add-while-running` (now part of `worker-pool`) stays with the workflow manager,
 because a researcher uses it directly on a pool. We also dropped the idea of a promise that research goes on
-without anybody present. The new one covers it. Look at this again when we design
-how a study continues by itself.
+without anybody present. The new one covers it. How a study
+continues by itself is in [R70](#r70-a-decision-is-a-result-that-names-steps-2026-12-30).
 
 ## R59. Promises that span modules belong to the project (2026-12-30)
 
@@ -917,16 +921,10 @@ manual says so, and `test_job_dependency` in `src/slurmctld/job_scheduler.c` cle
 any job that is not pending and for one that Slurm forgot. We read versions 20.11 to
 25.05. It has not been tried on a real cluster.
 
-This does not yet give us `results-choose-next-steps`. A wait needs an operation that is declared
-and that a pool already holds, because its manifest names both. Work after a choice has neither until
-the choice is made. What is missing is a wait without a supplier, somebody who
-declares the chosen operations when the results arrive, and a way to end the wait if nothing is
-chosen. Workers cannot do the second, since they do not open the database. The log would fit: an
-entry can point an open wait to a supplier that did not exist when the batch was written, and since a wait
-names data, the later operation can have any name.
-
-Look at this again when that is designed, when waiting for whole pools costs
-much time, or when several hosts change a study.
+A wait needs a declared operation and a pool that holds it. Before a decision has
+chosen a new step, neither exists. Ask [the follower](#r70-a-decision-is-a-result-that-names-steps-2026-12-30)
+to read the decision and start the step. Revisit waits without a supplier if the
+cost of waiting for whole pools becomes high or several hosts change a study.
 
 ## R69. Prototype machine adapters (2026-12-30)
 
@@ -966,6 +964,98 @@ their own results.
 
 Finish active pools and collect unread reports before switching. Revisit
 trust and timeouts after trying a second real scheduler.
+
+## R70. A decision is a result that names steps (2026-12-30)
+
+This makes `results-choose-next-steps` true. The output of an ordinary command can be
+marked as a decision: a JSON list of steps. The client that imports it declares them,
+and the graph keeps an edge from the decision to each step.
+
+The rule and the results it read are then ordinary inputs of the decision, so a trace shows
+both, and a change to either puts the steps in doubt without anything new. We chose:
+
+- **The choice counts for state and trace, never for reuse.** If it were an input of
+  the step, every change to the rule would run all steps again, even with the same choice.
+- **Steps that are no longer chosen keep their results** and get a state of their own.
+  Deleting them could lose expensive work because of a typo in a tolerance.
+- **Nothing runs while its decision still has to be computed**, or after someone withdrew it, so no
+  computing time goes to steps that may be dropped. If the decision rests on a claim that needs review, a new
+  choice is not followed until the review. Steps that it chose before still run, because it
+  says the same as before and nobody called it wrong. Their results are `waiting` until the review.
+- **A step that somebody declared by hand stays theirs.** A decision may name it, but not change it.
+- **A limit of 100 steps** per declared decision stops a rule that never ends. It is not part of the
+  recipe, so raising it repeats nothing.
+- **Someone has to stay alive** to read the decisions. Use `run` or a small `follow` process on
+  the submitting host. All it has to know is in the study, so it can be started again.
+- **Everything a step brings along rests on the choice**, also the values written in it.
+- **A decision cannot change what it rests on.** We refuse it at once, since the
+  alternative is a study that changes its own reasons without end.
+- **One verdict for `run` and `follow`**, taken from the study and not from what the process
+  saw. A result that rests on a dropped step is not a success, but dropped steps
+  that nobody uses are left out of a `run` without names, as they are leftovers.
+  This changes `run` for claims too: it now exits 1 if something you named needs
+  review or was withdrawn, where before only failed commands counted. Without names it still
+  answers whether everything that can run is done, because it cannot review or prove, and
+  `praxic run && praxic prove` has to work. A new plan answers that at the end: if it would still run something,
+  it is no success. Counting the failures that we saw missed some, because a deleted result far above
+  can stand in the way. `check` is the strict question about the whole study.
+- **Equal work is recognized in one place** for a batch, for pools and for failures. The comparison
+  uses what the pools were given, not the present graph. If equal steps allow different time
+  or memory, the larger limit holds for their common command, or the smaller one would decide for both.
+  A failure counts for the inputs that the command really got, because a step can share it only
+  thanks to a claim that another step does not have.
+- **A cancelled pool of a user stops `follow` only if the next plan would start its work again.** What
+  the pool was called or whether `follow` once waited for it says nothing about that.
+- **A crash exits with 2**, for every command. Python's usual 1 already means "no" here, and
+  a service has to tell the two apart.
+- **`follow` marks its pools.** It must close what it opened, and must not close or
+  fill what a user submitted for something else.
+- **An unclear submission keeps its work reserved** and in the end asks a person. Running
+  twice could cost more than waiting. The adapter checks the queue and job records.
+
+Rejected:
+
+- Workers that add steps themselves, like the old `expand(task, outputs)`. It
+  needs no process on the login node, but the choice would exist only in the batch until someone
+  collects, and the worker would need the graph to know what is already there.
+- A loop in a script. It has to be written each time, and the reason for a step is not recorded.
+- Several decisions owning one step. It is harder to explain why a step is current, and
+  equal work is reused under another name anyway.
+- A cron-like mode of `follow` that looks once. It cannot count lost allocations, so work
+  that never fits its walltime would be submitted forever.
+- Stopping a decision that keeps coming back to the same choice. We had this and removed it. A decision
+  cannot choose what it rests on and nothing can depend on itself, so its own steps never change
+  what it reads. The random histories in the tests all end without it.
+- Keeping the count of lost allocations in the study. The service we suggest starts
+  `follow` again only after a crash, and a new start by hand is a wish to try again.
+
+Look at this again if sites do not allow a process on the login node, if the rounds
+of a local `run` waste much time, or when studies can be changed from several hosts.
+
+### Keep each request with the command that failed (2026-12-31)
+
+Each step that shared a failed command keeps its own request and the inputs
+the command received. Keeping all the requests on the step that ran it lost
+the failure when that step changed or disappeared. Checking each result's
+current binding also lost the failure after reuse. Keep that check for result
+marks. Count lost allocations under the same requests. Name the original
+command while its failure is still recorded, even across branches.
+After cancellation only the commands that would start count, since a step
+that shares one starts nothing. Revisit if we keep a history of attempts.
+
+### Decisions in parts and on other machines (2026-12-31)
+
+An imported decision reads its original bytes and prefixes the names it finds.
+Rewriting its result would change the digest. The same prefix applies when the rule
+runs again, so it cannot change a local step of the same name. The usual import rules
+in R67 apply to the decision and its inputs. Keep each participant's record of a
+failed command in a part. If the original step changed or went away, the remaining
+step can still explain its own failure and the work blocked by it.
+
+A follower owns pools with the same targets and machine. It watches other pools
+that hold needed work, including suppliers. A waiting worker may need a corrected
+input even while its own operation is reserved. Plan for that input separately and
+let the existing wait point to it. Revisit this if workers can read decisions themselves.
 
 ## Deferred
 

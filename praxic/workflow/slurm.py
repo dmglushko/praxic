@@ -21,6 +21,8 @@ _INVALID_REQUEST = re.compile(
     re.escape(_CONTROLLER) +
     rf"(?:Invalid {_FIELD} (?:specification|specified)|{_FIELD} specification invalid|"
     rf"Requested {_FIELD} is invalid(?: \(missing or exceeds some limit\))?)", re.ASCII | re.IGNORECASE)
+_LIMIT = re.compile(  # of the user or account. It may pass when other jobs end.
+    re.escape(_CONTROLLER) + r"Job violates accounting/QOS policy(?: \([^)]*\))?")
 _REFUSALS = {
     _MEMORY_REFUSAL, _SIZE_REFUSAL, _CONTROLLER + "Job dependency problem",
     "sbatch: error: No such partition", "sbatch: error: no such partition",
@@ -38,8 +40,10 @@ def _refused(stderr, details):
         and not re.fullmatch(r"(?:[\w-]+ )?notice(?::.*)?", line, re.IGNORECASE)
     }
     messages = details(messages)
+    if any(map(_LIMIT.fullmatch, messages)):
+        messages = {line for line in messages if not re.fullmatch(r"sbatch: error: (?:QOS|Assoc)\w+", line)}
     return bool(messages) and all(
-        line in _REFUSALS or _INVALID_REQUEST.fullmatch(line)
+        line in _REFUSALS or _LIMIT.fullmatch(line) or _INVALID_REQUEST.fullmatch(line)
         or re.fullmatch(r"sbatch: unrecognized option '--[^'\s]+'", line)
         for line in messages
     )
@@ -50,6 +54,8 @@ def _call(*argv, timeout=60):
         done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         raise Rejected(f"{argv[0]} is not installed here") from None
+    except OSError as exc:
+        raise Rejected(f"{argv[0]} cannot be started: {exc}") from None
     except subprocess.TimeoutExpired as exc:
         if argv[0] == "sbatch" and exc.stdout:
             raise machines.UnconfirmedReply("sbatch did not answer", exc.stdout.decode(errors="replace"), "sbatch") from None
@@ -146,7 +152,7 @@ class Slurm(machines.Machine):
             reply = _call(*command)
         except _Diagnostic as exc:
             if _refused(exc.stderr, self.details):
-                raise Rejected(str(exc)) from None
+                raise Rejected(str(exc), later=any(map(_LIMIT.fullmatch, map(str.strip, exc.stderr.splitlines())))) from None
             raise
         if not re.fullmatch(r"[0-9]+(?:;[^;\s]+)?", reply.strip()):
             raise machines.UnconfirmedReply("Unexpected reply from sbatch", reply, "sbatch")

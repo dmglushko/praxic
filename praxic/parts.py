@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from . import lean
+from . import choices, lean
 from .graph import FINE, TEMPLATE, Aim, Links, check_name, split
 from .store import Error, digest, dumps, hash_file
 from .workflow import failures
@@ -46,8 +46,16 @@ def _records(study, names=None):
     rows = [r for name, r in study.records.data.items() if found is None or name in found]
     kept = {op["name"] for op in ops}
     spare = [run for _, run in reusable(study, ops, names)]
+    failures = {}
+    for name in kept & latest.keys():
+        entry = latest[name]
+        if matches.get(name):
+            failures[name] = entry
+        elif entry.get("operation") == study.records.op_ids[name]:
+            # The command is still known to follow, but it no longer marks this result.
+            failures[name] = {**entry, "declaration": None}
     return _Records(rows, ops, {r["name"]: run for r in rows if (run := study.run_of(r["name"]))}, spare,
-                    {name: latest[name] for name, match in matches.items() if match and name in kept},
+                    failures,
                     {tag: row for tag, row in study.records.tags.items() if found is None or any(
                         tag in study.records.tagged.get(name, ()) for name in found)})
 
@@ -62,7 +70,7 @@ def reusable(study, ops, names=None):
     if not made:
         return []
     links = Links(study)
-    _, alone = study._settle(study._order(study._upstream(made, links), links), {}, {}, (), links)
+    _, alone, _ = study._settle(study._order(study._upstream(made, links), links), {}, {}, (), links, (), (), {})
     found = {(name, key) for reused in (alone, *(study._plan(*some)["reused"] for some in (made, names) if some))
              for name, (key, _) in reused.items()}
     return [(name, run) for name, key in sorted(found) if (run := study.records.run(key))
@@ -83,6 +91,14 @@ def _closure(study, names, matches):
             continue
         found.add(name)
         owner = name
+        if step := study.step(name):
+            todo.append(step["chosen"])
+            todo += step["outputs"].values()
+        # The decision says which steps it chose. Earlier choices explain what it dropped.
+        said = records.data[name]["followed"] or {}
+        for chosen in {*records.chosen.get(name, ()), *said.get("steps", ())}:
+            if chosen in records.ops:
+                todo += records.ops[chosen]["outputs"].values()
         if op := study.producer(name):
             owner = op["name"]
             ops.add(owner)
@@ -174,13 +190,16 @@ def _shape(study, name, *, renamed=lambda name: name, placed=lambda row: row["pa
         if op["kind"] != "execute":
             return None  # see its claim
         return {"is": ["operation", renamed(op["does"]), ports(op, "inputs"), ports(op, "outputs"),
-                       sorted(op.get("inline", ()))],
+                       sorted(op.get("inline", ())), *([renamed(op["chosen"])] if "chosen" in op else [])],
                 "rules": rules(name), "failure": _failure_id((latest or {}).get(name), renamed)}
     row = records.data.get(name)
     if row is None:
         return None
     if row["kind"] == "template":
-        return {"is": ["template", row["command"]], "rules": rules(name), "about": row["about"]}
+        command = row["command"]
+        if renamed(name) != name and {"chooses", "scope"} & (spec := json.loads(command)).keys():
+            command = json.dumps({**spec, "scope": renamed(spec.get("scope", ""))})
+        return {"is": ["template", command], "rules": rules(name), "about": row["about"]}
     shape = {"rules": [], "about": row["about"], "withdrawn": row["withdrawn"], "tags": records.tags_of(name)}
     op, run = study.producer(name), study.run_of(name)
     if row["kind"] == "claim":
@@ -214,7 +233,7 @@ def _dangling(study, renamed=lambda name: name):
     """{(operation or template, a name it needs that does not exist)}"""
     records, found = study.records, set()
     for op in records.ops.values():
-        needs = [*op["inputs"].values(), *op["outputs"].values(), *([op["does"]] if op["kind"] == "execute" else [])]
+        needs = [*([op["chosen"]] if "chosen" in op else []), *op["inputs"].values(), *op["outputs"].values(), *([op["does"]] if op["kind"] == "execute" else [])]
         found |= {(_maker(op, renamed), renamed(d)) for d in needs if d not in records.data}
     for one in records.rules.values():
         needs = [*filter(None, [one["claim"]]), *one["given"].values()]
@@ -392,7 +411,7 @@ class _Copy:
             for made in lost:
                 records.put_data(made, run=None, because={})
             if rest:
-                records.put_op(name, op["does"], op["inputs"], rest, inline=op.get("inline", ()))
+                records.put_op(name, op["does"], op["inputs"], rest, inline=op.get("inline", ()), chosen=op.get("chosen"))
                 here._drop_rules(name, op["inputs"], rest)
             else:
                 here._drop_op(name)
@@ -455,7 +474,8 @@ class _Copy:
                 self._refuse(name, "already means something else here. Remove it first")
             records.put_op(name, self.renamed(op["does"]) if op["kind"] == "execute" else op["does"],
                            {p: self.renamed(d) for p, d in op["inputs"].items()},
-                           {p: self.renamed(d) for p, d in op["outputs"].items()}, inline=op.get("inline", ()))
+                           {p: self.renamed(d) for p, d in op["outputs"].items()}, inline=op.get("inline", ()),
+                           chosen=self.renamed(op["chosen"]) if "chosen" in op else None)
         owners = {**{n: op["name"] for n, op in made.items()},
                   **{n: self.source[n]["name"] for n in self.new if n.startswith(TEMPLATE)}}
         for name, owner in owners.items():
@@ -634,6 +654,11 @@ class _Copy:
                 self.replaced.append(name)
                 here.bind(name, run, because)
 
+        for name in self.take:
+            if name in self.source and self.theirs[name]["is"][0] == "result" and name not in self.kept:
+                said = self.source[name]["followed"]
+                records.put_data(name, followed=choices.renamed(said, self.prefix) if self.prefix else said)
+
     def _brought_run(self, op, port):
         """The run that the last import brought for this output, whatever the result was called then."""
         was = self.base.get(op, {"is": [None]})["is"]
@@ -659,7 +684,8 @@ class _Copy:
             if entry and not ran:
                 cause = entry.get("blocked_by")
                 state.set_failure(name, {
-                    **entry, "declaration": here._attempt_basis(here.records.ops[name]),
+                    **entry, "declaration": entry["declaration"] and here._attempt_basis(here.records.ops[name]),
+                    **({"operation": here.records.op_ids[name]} if "operation" in entry else {}),
                     "copies": self.failed_logs[op["name"]], **({"blocked_by": self.renamed(cause)} if cause else {})})
             elif mine:
                 state.clear_failure(name)

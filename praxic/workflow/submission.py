@@ -219,7 +219,7 @@ def submit(adapter, ref, batch, slots, known, state):
             state.update(pool, request=request)
             announce(batch, known, request)
             if request.get("refused"):
-                raise machines.Rejected(f"{exc}. {request['hint']}") from None
+                raise machines.Rejected(f"{exc}. {request['hint']}", later=exc.later) from None
             raise Error(f"{request['reason']}. Submission uncertain. Run praxic collect {pool}. "
                         f"Resolve the batch before retrying. {request['hint']}") from None
         known.append(job_id)

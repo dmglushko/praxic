@@ -237,7 +237,7 @@ class Chains(Base):
         self.assertEqual(s.submit("mesh")["operations"], ["make-mesh"])
 
     def test_the_shape_of_the_waits_has_its_own_format(self):
-        self.assertEqual(engine.BATCH_FORMAT, 11)
+        self.assertEqual(engine.BATCH_FORMAT, 12)
 
     # 6
 

@@ -47,6 +47,11 @@ machine or on a Slurm cluster, and its results join the same record.
 computed. If such a result fails or changes, I see what did not run or is no
 longer current.
 
+**results-choose-next-steps**: I can describe how results decide what to compute
+next, and the study continues without me. For every step I can see which result and
+which rule led to it. If that choice no longer holds, what relied on it is no longer
+current.
+
 **supported-environments**: Praxic runs on Linux machines (laptop, workstation,
 server or WSL) and Linux clusters with Slurm (one or several nodes), with
 Python 3.11 or newer.
@@ -81,11 +86,6 @@ another study, and it says what is missing.
 ## Planned
 
 ### Adaptive and concurrent work
-
-**results-choose-next-steps**: I can describe how results decide what to compute
-next, and the study continues without me. For every step I can see which result and
-which rule led to it. If that choice no longer holds, what relied on it is no longer
-current.
 
 **safe-together**: Several agents can work on one study from different machines
 without damaging it or losing each other's work. A change that cannot be made

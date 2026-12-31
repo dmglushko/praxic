@@ -10,6 +10,9 @@ promise to the other modules lives next to their code, along with their goals
 | `study.py` | Templates, judgments, planning, reuse and import of results |
 | `parts.py` | Copies records between studies: a part as its own study, and imports |
 | `sweep.py` | The operations of a template as rows with optional JSON fields |
+| `choices.py` | Turns the contents of a decision into declared steps |
+| `twins.py` | Recognizes commands that would do the same work under different names |
+| `unattended.py` | Keeps a study going on Slurm until no decision asks for more |
 | `workflow/engine.py` | Workers, and the files of a batch |
 | `workflow/runner.py` | Launch commands and stop them if their worker dies |
 | `workflow/batches.py` | The life of a batch: reservation, collection, archive and reports |
@@ -52,9 +55,10 @@ A new view or action needs both, and gets
 `--select` and `--include-hidden` in `cli.py` from the shared `choose` arguments. The words for
 states are `Study.WORDS`. A new state or outcome joins them, and then no tag can have that name.
 
-Actions choose after collecting finished work, because that can change states. They
-then keep to the chosen names, also if they have to plan again. Only without any names or
-condition do they look at the whole graph again.
+`run` and `submit` choose again after collecting finished work, because that can
+change states. `follow` chooses once when it starts so that the targets identify
+its pools. These commands keep the chosen names when planning again and follow
+their decisions. Without names or a condition they look at the whole graph again.
 
 ## Planning and reuse
 
@@ -72,6 +76,82 @@ different histories with equal bytes can share a run. The data stay separate.
 
 Some inputs only appear during a batch. The batch therefore carries earlier
 results that may fit, and a worker reuses one instead of running a command.
+
+## Results that choose the next steps
+
+A decision is the output of an ordinary command whose template says `chooses`.
+Its contents are a JSON list of steps. `Study._import` binds the decision to
+its run and `choices.follow` declares the steps, both in one transaction, so a crash
+leaves either neither or both. A decision that is reused without running goes
+through the same function while planning. If any step cannot be declared, none is, and the
+decision keeps the error. How the graph judges the steps is on
+[its page](../praxic/graph/architecture.md#decisions).
+
+`_plan` holds back a step while its decision still has to run, because nobody
+knows yet whether it will be wanted. Such steps are `undecided` in the plan. If the
+decision was withdrawn or rests on something withdrawn, they do not run either.
+A step that repeats its earlier declaration keeps its run, so only the decision
+runs again.
+
+Someone has to plan again after each decision, and workers cannot:
+
+- `Study.run` repeats plan, run and import until no decision adds work. Each round is
+  a pool of its own.
+- `unattended.Follower` does it through the selected machine adapter. Every look takes the study lock,
+  collects the pools that work on its targets, plans, and adds what is ready
+  to its own open pool or submits a new one. What failed is not tried again
+  under the same recipe, inputs and limits. A command that was running when
+  its job ended gets three allocations from one process.
+
+### Which command failed and what still needs it
+
+A command can run for several steps. Its recipe and the inputs it actually
+received identify the work. A step can accept that work if its own rules
+allow every difference in inputs. This goes one way. A step that ignores a
+tag can use a strict step's result, but cannot speak for what the strict
+step would run.
+
+- The command gets the largest requested memory and time. Its failure counts
+  under each request that shared it. Each participating step remembers the
+  same recipe and actual inputs under its own limits until another attempt
+  replaces that record or the step is removed. Changing or removing one
+  step leaves the other step's record intact. Swapping inputs between steps
+  with the same recipe and limits repeats known work. Lost allocations
+  count the same requests.
+- A failure mark on a result has a stricter test. The step must still have
+  the declaration, inputs and result binding it had at submission. Reuse
+  can clear the mark while the command remains known to have failed.
+- `Study._new_work` holds back steps that can use work in progress or would
+  repeat failed work under the same limits. After a cancellation, compare
+  only the commands the next plan would launch with what the pool left undone.
+- `Study._conclude` checks the final graph. Named results and the steps they
+  chose must be current and readable. Without names, unfinished claims and
+  withdrawals still show in the report, but success asks whether all work
+  that can run is done. Leave out steps nobody chose. When work remains,
+  plan without excluding failures to find even deleted inputs that need
+  restoring. For each blocked step, `follow` reports the command that failed
+  even if it belongs to another branch.
+
+Making deleted contents again is work like any other. If that is not possible now, because the
+command failed or fits no job, `_plan` holds up what would read them (`gone`), while everything that
+only needs the digest stays as it is.
+
+A follower recognizes its own pools by their targets in `pool.follower` and the
+adapter identity in `pool.machine`. It adds to and closes only these pools.
+It also watches other pools that hold work it needs, including equal work
+under another name. It reads their final reports from the archive if necessary.
+When a reserved step waits for another batch, its open waits tell the planner
+which inputs may need a correction. The usual redirect can deliver a new result
+without submitting the waiting step again.
+
+If the adapter reports a refusal (`machines.Rejected`), the follower stops
+unless a limit may pass. It also stops if the jobs accepted before such a limit
+cannot run the steps. Otherwise a failed submission may have left a job in the
+queue. The follower checks the machine before submitting, so it can usually
+wait out an outage without reserving any work. After an uncertain reply the pool
+keeps its operations and each look checks for the job. The same checks for
+disputed job numbers apply here as in `collect`. If only pools of unknown
+state remain for ten minutes, a person has to decide.
 
 ## The workflow manager
 
@@ -375,12 +455,15 @@ It only considers newly collected commands. Later polls of an open pool
 cannot reinstate an earlier failure after a successful retry. An entry
 stores a digest of the declaration at submission, available input digests
 and paths relative to the batch. A blocked entry names a failed ancestor
-in `blocked_by` in place of an error. Reads follow missing inputs through the
-current graph to a matching failure. If a parent failed again, reports
+in `blocked_by`. Reads follow missing inputs through the current graph to
+a matching failure. If a parent failed again, reports
 keep the blocked attempt's batch and give the newer failure's `cause_batch`.
-A twin with all inputs available shared the failed command in its own batch. Logs can move
-from an active pool to its archive. None of this
-participates in planning, freshness or delivery of notices.
+A twin with all inputs available shared the failed command in its own batch.
+It also records the error and the actual inputs in `ran`. The operation ID
+distinguishes a step from a later one created under the same name.
+Older entries have only the declaration digest. While it matches, read
+the limits from that declaration and the actual inputs from the command
+in the same batch. Logs can move from an active pool to its archive.
 
 A final Slurm collection checks each apparently missing result with an
 exclusive directory creation at its exact path. This cannot replace a
@@ -403,9 +486,17 @@ original, and then renames the folder. It opens the original for reading only.
 A copied run is named by the digest of its contents, so it stays one run however
 often and whichever way it arrives. It cannot find its log by batch any more. The log is stored in
 `.praxic/logs` by digest, and the run or failure names it (`log_copy`, `copies`).
-A failure is tied to its new declaration. Runs keep the machine, pool and slot when recorded.
+A matching failure mark is tied to its new declaration. A step also keeps
+the failed command and its limits when the mark no longer applies.
+Runs keep the machine, pool and slot when recorded.
 Unfinished work appears only in the report, with the machine and what it was waiting for.
 A part has no active pools, job receipts or live waits.
+
+A step brings the decision that chose it. A decision brings the steps it still
+owns, including those it dropped, and the ones it last named. On import,
+`choices.renamed` prefixes the declarations in `followed`. The template keeps
+the same prefix in `scope` so that reading the original JSON again, or reading
+a new choice, names data, templates and steps in the same part.
 
 The table `imported` has what each import brought. The next import compares three shapes of
 each name: what was brought, what is here and what comes now. A shape (`_shape` in `parts.py`) holds what

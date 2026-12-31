@@ -105,6 +105,9 @@ def downgrade(study, version):
     pools = ("failure", "reservation", "batch", "pool") if version < 11 else ()
     tags = ("tagged", "tag") if version < 12 else ()
     imports = ("imported",) if version < 13 else ()
+    if version < 15:
+        for table, column in (("data", "followed"), ("operation", "chosen"), ("pool", "follower")):
+            study.records.db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
     if 11 <= version < 14:
         study.records.db.execute("ALTER TABLE pool DROP COLUMN machine")
     for table in (*imports, *tags, *pools):

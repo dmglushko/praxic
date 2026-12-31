@@ -342,15 +342,15 @@ class NothingIsForgotten(PartCase):
     """A new column, table, file or kind of record fails here until someone decides whether copies need it."""
 
     COLUMNS = {
-        "data": "name kind path content run because command lean about withdrawn",
-        "operation": "id name does inputs outputs happened",
+        "data": "name kind path content run because command lean about withdrawn followed",
+        "operation": "id name does inputs outputs happened chosen",
         "rule": "id owner output input depends claim given pinned marked",
         "failure": "operation entry",
         "imported": "name prefix was withdrew taken",
         "tag": "name hidden about",
         "tagged": "data tag source",
         # Work in progress stays with the study that started it. See part.json.
-        "pool": "name archived owner submitter jobs request outcomes problems delivered machine",
+        "pool": "name archived owner submitter jobs request outcomes problems delivered machine follower",
         "batch": "name pool number admitted operations report",
         "reservation": "operation batch",
         "sqlite_sequence": "name seq",
@@ -394,6 +394,8 @@ class NothingIsForgotten(PartCase):
             logs = study._outcomes({row["operation"]} if not strip else {strip + row["operation"]},
                                    study.batches.state.failures(), praxic.graph.Links(study))
             row["matches"] = [bool(m) for m in logs.values()]
+            if "operation" in row["entry"]:
+                self.assertEqual(row["entry"].pop("operation"), study.records.op_ids[strip + row["operation"]])
             for key in ("declaration", "copies"):
                 row["entry"].pop(key, None)
         rules = table("rule", "given", "pinned")

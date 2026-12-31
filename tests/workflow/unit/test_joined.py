@@ -8,13 +8,26 @@ from unittest.mock import patch
 
 from praxic import Error, open_study, text
 from praxic.graph.records import VERSION
+from praxic.unattended import Follower
 from praxic.workflow import machines
 from tests.helpers import downgrade
+from tests.unit.test_decisions import DecisionCase, step
 from tests.workflow.unit.test_machines import DELAYED
 from tests.workflow.unit.test_supplies import QueueCase
 
 
-class Together(QueueCase):
+class Installed(QueueCase):
+    def install(self):
+        installed = self.root / "machines"
+        installed.mkdir()
+        (installed / "lab.py").write_text(DELAYED)
+        (installed / "listing").touch()
+        (installed / "reply").write_text("1")
+        self.enterContext(patch.dict(os.environ, PRAXIC_MACHINES=str(installed)))
+        return installed
+
+
+class Together(Installed):
     def test_disputed_supplier_cannot_hold_back_or_end_the_waiting_job(self):
         s = self.study
         supplier = s.submit("mesh")["pool"]
@@ -56,15 +69,6 @@ class Together(QueueCase):
                 self.assertIn("Waiting for make-mesh", text.render(command, answer))
             self.assertFalse(mine.batches.active())
             self.assertEqual(mine.run("there/solve")["ran"], ["there/make-mesh", "there/make-solve"])
-
-    def install(self):
-        installed = self.root / "machines"
-        installed.mkdir()
-        (installed / "lab.py").write_text(DELAYED)
-        (installed / "listing").touch()
-        (installed / "reply").write_text("1")
-        self.enterContext(patch.dict(os.environ, PRAXIC_MACHINES=str(installed)))
-        return installed
 
     def collect_with_unreachable_supplier(self):
         s, installed = self.study, self.install()
@@ -243,7 +247,7 @@ class Together(QueueCase):
     def test_older_studies_keep_tags_and_imports_and_refuse_outstanding_work(self):
         away = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.study.tag("source", "size")
-        for version in (10, 11, 12, 13):
+        for version in (10, 11, 12, 13, 14):
             with self.subTest(version=version), open_study(away / str(version), create=True) as s:
                 s.import_study(self.root, "base")
                 downgrade(s, version)
@@ -262,3 +266,240 @@ class Together(QueueCase):
                 self.assertEqual(s.read("base/size"), b"1")
                 s.import_study(self.root, "base")
                 self.assertIn("base/source", s.tags())
+
+
+class Decisions(DecisionCase, Installed):
+    """The same decisions meet local workers, submitted pools and a handover."""
+
+    def test_a_step_keeps_the_shared_failure_after_the_owner_changes_or_goes(self):
+        s = self.study
+        s.template("bad", ["sh", "-c", "cat {x:path} > {o}; exit 17"], outputs=["o"])
+        for name in ("a", "b"):
+            s.use("bad", name=name, inputs={"x": "one"}, outputs={"o": name + ".out"})
+        self.copy("below", "b.out")
+        self.assertIn("a", s.run("below", "a")["failed"])
+        s.value("two", 2)
+        s.use("bad", name="a", inputs={"x": "two"}, outputs={"o": "a.out"})
+        for change in ("changed", "removed"):
+            if change == "removed":
+                s.remove("a", cascade=True)
+            with self.subTest(change=change):
+                failure = s.check("b.out")["failures"]["b"]
+                self.assertIn("17", failure["error"])
+                self.assertTrue((s.root / failure["logs"][0]).is_file())
+                check = s.check("b.out", "below")
+                self.assertEqual(check["problems"]["b.out"]["state"], "failed")
+                self.assertEqual(check["blocked"]["below"]["blocked_by"], "b")
+
+    def test_a_part_keeps_earlier_choices_and_their_failures_inside_the_prefix(self):
+        s = self.study
+        s.template("say", "cp {x:path} {next}", outputs=["next"], chooses="next", limit=7)
+        s.template("bad", ["sh", "-c", "cat {x:path} > {o}; exit 17"], outputs=["o"])
+        self.decide("pick", step("a", x=1), step("b", x=2, use="bad"))
+        s.run("pick")
+        self.says("pick", step("b", x=2, use="bad"))
+        s.run("pick")
+        s.extract("part", ["b.out"])
+        with open_study(self.root / "mine", create=True) as mine:
+            mine.value("a.out", 99)
+            mine.import_study(self.root / "part", "there")
+            self.assertEqual(mine.show("there/a.out")["state"], "no longer chosen")
+            self.assertEqual(mine.show("there/b.out")["chosen_by"], "there/pick.next")
+            self.assertEqual(mine.template_spec("there/say")["limit"], 7)
+            report = mine.follow("there/pick")
+            self.assertEqual(report["pools"], [])
+            self.assertIn("17", report["failed"]["there/b"]["error"])
+            mine.template("there/say", "cp {x:path} {next}", outputs=["next"])
+            mine.template("there/say", "cp {x:path} {next}", outputs=["next"], chooses="next")
+            mine.value("there/pick-steps", [step("a", x=3)])
+            self.assertTrue(mine.run("there/pick")["succeeded"])
+            self.assertEqual(mine.read("there/a.out"), b"3")
+            self.assertEqual(mine.read("a.out"), b"99")
+            self.assertEqual(mine.show("there/b.out")["state"], "no longer chosen")
+
+    def test_a_part_remembers_the_limits_of_an_earlier_attempt(self):
+        def declare(study, template, seconds):
+            study.template(template, ["sh", "-c", "cat {x:path} > {o}; exit 17"], outputs=["o"],
+                           resources={"seconds": seconds})
+
+        s = self.study
+        declare(s, "bad", 10)
+        s.use("bad", name="a", inputs={"x": "one"}, outputs={"o": "answer"})
+        self.assertIn("a", s.run("a")["failed"])
+        declare(s, "bad", 20)
+        s.extract("part", ["answer"])
+        with open_study(self.root / "mine", create=True) as mine:
+            mine.import_study(self.root / "part", "there")
+            self.assertNotIn("last_failure", mine.show("there/answer"))
+            declare(mine, "there/bad", 10)
+            report = mine.follow("there/a")
+            self.assertEqual(report["pools"], [])
+            self.assertIn("17", report["failed"]["there/a"]["error"])
+
+    def test_a_new_choice_there_reaches_the_imported_steps_only(self):
+        s = self.study
+        self.decide("pick", step("a", "one"))
+        s.run("pick")
+        with open_study(self.root / "mine", create=True) as mine:
+            mine.value("b.out", "local")
+            mine.import_study(self.root, "up")
+            self.says("pick", step("b", "one"))
+            s.run("pick")
+            mine.import_study(self.root, "up")
+            self.assertEqual(mine.show("up/a.out")["state"], "no longer chosen")
+            self.assertEqual(mine.read("up/b.out"), b"1")
+            self.assertEqual(mine.read("b.out"), b"local")
+            self.assertEqual(mine.show("up/pick.next")["chose"], ["up/b"])
+
+    def test_follow_on_an_installed_machine_waits_for_an_existing_chain(self):
+        s, installed = self.study, self.install()
+        self.decide("pick", step("a", "solve"))
+        s.tag("later", "pick.next", hide=True)
+        first, second = [s.submit(target)["pool"] for target in ("mesh", "solve")]
+        listing, looks = installed / "listing", []
+        launch = Follower._launch
+
+        def next_job(follower):
+            launch(follower)
+            looks.append(1)
+            self.assertLess(len(looks), 8)
+            if len(looks) == 1:
+                self.work(first)
+                self.gone("1", state="COMPLETED")
+            elif len(looks) == 2:
+                self.work(second)
+                self.gone("2", state="COMPLETED")
+            if follower._own():
+                pool, = follower._own()
+                self.work(pool, slot=0)
+                listing.write_text(f"praxic-{pool} {(installed / 'reply').read_text()} down")
+                (installed / "reply").write_text(str(len(looks) + 1))
+
+        with patch.object(Follower, "_launch", next_job):
+            result = s.follow(machine="lab", select="later", idle_seconds=0, every=0.01)
+        self.assertTrue(result["succeeded"], result)
+        self.assertEqual(result["selected"], 1)
+        self.assertEqual(s.read("a.out"), b"MESH 1\n")
+        self.assertEqual(len((installed / "calls").read_text().splitlines()), 2)
+        self.assertCountEqual(result["ran"], ["make-mesh", "make-solve", "pick", "a"])
+
+    def test_follow_never_submits_to_an_unreachable_machine(self):
+        s, installed = self.study, self.install()
+        self.decide("pick", step("a", "one"))
+        (installed / "listing").unlink()
+        with patch("praxic.unattended.PATIENCE", 0), self.assertRaisesRegex(Error, "lab"):
+            s.follow("pick", machine="lab", every=0.01)
+        self.assertFalse((installed / "calls").exists())
+        self.assertFalse(s.batches.active())
+
+    def test_follow_with_a_disputed_supplier_never_submits_it_again(self):
+        s, installed = self.study, self.install()
+        supplier = s.submit("mesh", machine="lab")["pool"]
+        listing = installed / "listing"
+        listing.write_text(f"praxic-{supplier} 1 up")
+        waiting = s.submit("solve")["pool"]
+        listing.write_text("office 1 down")
+        launch = Follower._launch
+        looks = []
+
+        def finish(follower):
+            launch(follower)
+            looks.append(1)
+            self.assertLess(len(looks), 5)
+            if len(looks) == 1:
+                self.assertEqual(s.batches.state.active()[supplier].outcomes["disputes"], {"1": "office"})
+                self.assertFalse(follower.idle)
+                self.work(supplier, slot=0)
+                self.work(waiting)
+                listing.write_text(f"praxic-{supplier} 1 down")
+                self.gone("1", state="COMPLETED")
+
+        with patch.object(Follower, "_launch", finish):
+            report = s.follow("solve", every=0.01)
+        self.assertTrue(report["succeeded"], report)
+        self.assertCountEqual(report["pools"], [supplier, waiting])
+        self.assertEqual(report["awaits"]["make-mesh"]["state"], "supplied")
+
+    def test_a_hidden_decision_in_a_trace_and_a_preview_of_an_undecided_step(self):
+        s = self.study
+        self.decide("pick", step("a", "one"))
+        with self.assertRaisesRegex(Error, "no data"):
+            s.submit("a.out")
+        s.run("pick")
+        s.tag("hidden-rule", "pick.next", hide=True)
+        short = s.trace("a.out", exclude_hidden=True)
+        self.assertNotIn("pick.next", str(short["steps"]))
+        self.assertIn("pick-steps", short["steps"]["a.out"]["through_hidden"])
+        self.says("pick")
+        s.tag("later", "a.out")
+        preview = s.submit(select="later", dry_run=True)
+        self.assertEqual(preview["undecided"], ["a"])
+        self.assertEqual(preview["run"], ["pick"])
+        self.assertFalse(s.batches.active())
+        self.assertEqual(s.show("pick.next")["chose"], ["a"])
+        self.assertFalse(s.run(select="later")["succeeded"])
+        self.assertEqual(s.check(select="no-longer-chosen")["selected"], 1)
+        self.assertEqual(s.submit("a.out", dry_run=True)["not_chosen"], ["a.out"])
+
+    def test_the_decision_prototype_is_not_the_parts_format(self):
+        s = self.study
+        s.records.db.execute("PRAGMA user_version = 13")
+        with self.assertRaisesRegex(Error, "decisions prototype"):
+            open_study(s.root)
+        self.assertEqual(s.records.version, 13)
+
+    def chain_ends(self, how):
+        s = self.study
+        self.script("scancel", "true")
+        if how != "cancel":
+            self.declare_mesh(": {n:value}; exit 17")
+        supplier, waiting = [s.submit(target)["pool"] for target in ("mesh", "solve")]
+        launch, looks = Follower._launch, []
+
+        def advance(follower):
+            launch(follower)
+            looks.append(1)
+            self.assertLess(len(looks), 8)
+            if len(looks) == 1:
+                if how == "cancel":
+                    s.cancel(supplier)
+                    self.gone("1", state="CANCELLED")
+                else:
+                    self.work(supplier)
+                    self.gone("1")
+                if how == "correct":
+                    self.declare_mesh()
+            elif len(looks) == 2:
+                self.assertFalse(follower.idle or follower.stopped)
+                if how == "correct":
+                    replacement, = follower._own()
+                    self.assertEqual(self.log(waiting).at["data mesh"]["batch"], replacement)
+                    self.work(replacement, slot=0)
+                    self.gone("2", "3", state="COMPLETED")
+                else:
+                    self.gone("2")
+                self.work(waiting)
+
+        with patch.object(Follower, "_launch", advance):
+            result = s.follow("solve", every=0.01, idle_seconds=0)
+        self.assertIn(waiting, result["pools"])
+        self.assertEqual(len(list(self.home.glob("*.args"))), 3 if how == "correct" else 2)
+        return result
+
+    def test_follow_remembers_a_failed_supplier_and_its_blocked_work(self):
+        report = self.chain_ends("fail")
+        self.assertFalse(report["succeeded"])
+        self.assertIn("17", report["failed"]["make-mesh"]["error"])
+        self.assertIn("make-solve", report["blocked"])
+        self.assertEqual(report["awaits"]["make-mesh"]["state"], "failed")
+
+    def test_follow_waits_for_the_worker_to_see_its_suppliers_cancellation(self):
+        report = self.chain_ends("cancel")
+        self.assertFalse(report["succeeded"])
+        self.assertIn("cancelled", report["stopped"])
+
+    def test_follow_supplies_a_correction_to_work_that_already_waits(self):
+        report = self.chain_ends("correct")
+        self.assertTrue(report["succeeded"], report)
+        self.assertEqual(self.study.read("solve"), b"MESH 1\n")
+        self.assertEqual(report["awaits"]["make-mesh"]["state"], "supplied")

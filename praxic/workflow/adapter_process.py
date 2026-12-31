@@ -39,7 +39,7 @@ class Client:
             raise Error(f"Machine {self.ref['name']} {method} exited without a reply")
         response = json.loads(reply)
         if "rejected" in response:
-            raise machines.Rejected(response["rejected"])
+            raise machines.Rejected(response["rejected"], later=response["later"])
         if "unconfirmed" in response:
             raise machines.UnconfirmedReply(*response["unconfirmed"])
         if "error" in response:
@@ -118,7 +118,7 @@ def main():
             result = _invoke(path, *args)
             response = json.dumps({"result": result}, allow_nan=False)
         except machines.Rejected as exc:
-            response = json.dumps({"rejected": str(exc)})
+            response = json.dumps({"rejected": str(exc), "later": exc.later})
         except machines.UnconfirmedReply as exc:
             response = json.dumps({"unconfirmed": [exc.message, exc.stdout, exc.program]})
         except Error as exc:

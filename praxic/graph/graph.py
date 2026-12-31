@@ -33,10 +33,13 @@ REVIEW = "needs review"
 OUT_OF_DATE = "out of date"
 WAITING = "waiting"
 AWAITING = "awaiting-input"  # work in a batch that waits for what another batch computes
+UNFOLLOWED = "not followed"  # a decision whose steps are not declared, or cannot be
+UNCHOSEN = "no longer chosen"  # a step that its decision does not name any more
 ASSUMED = "assumed"  # a claim that nothing supports. Fine, but not established
 CURRENT = "current"
 FINE = {CURRENT, ASSUMED}
-_STATES = (CURRENT, ASSUMED, NOT_RUN, OUT_OF_DATE, WAITING, REVIEW, WITHDRAWN, UNSUPPORTED, MISSING)
+_STATES = (CURRENT, ASSUMED, NOT_RUN, OUT_OF_DATE, WAITING, UNFOLLOWED, REVIEW, UNCHOSEN, WITHDRAWN,
+           UNSUPPORTED, MISSING)
 
 # How a resource changes what a command does. More memory or time does not.
 _COUNTED = {"cores": 1, "gpus": 0, "nodes": 1, "ranks": 1}  # with their defaults
@@ -68,6 +71,7 @@ class Aim(NamedTuple):
     needed: list = []  # a tag hides these, but they have a problem and something visible rests on them
     every: bool = False  # nobody named or chose anything
     chosen: bool = False  # by a condition
+    include_hidden: bool = False  # even when looking again after new steps were declared
 
 
 @consistent
@@ -189,6 +193,9 @@ class Graph:
         A relative path stays relative, also outside the study. So a study can
         move together with the files next to it.
         """
+        if (step := self.step(name)) and self.producer(name) is None:
+            raise Error(f"{name!r} was written in {step['name']!r}, a step that {step['chosen']} chose. "
+                        "Choose another name for the file")
         path = Path(path or name)
         full = path if path.is_absolute() else self.root / path
         if not full.is_file():
@@ -344,7 +351,7 @@ class Graph:
             found, by = self._matching(condition, found, links)
         every = select is None
         if include_hidden or not any(row["hidden"] for row in self.records.tags.values()):
-            return Aim(found, every=every, chosen=not every)
+            return Aim(found, every=every, chosen=not every, include_hidden=include_hidden)
         hidden = {n for n in found if (own := self._hiding(n)) and not by.get(n, set()) & {*own, HIDDEN}}
         states = self._observed(hidden, links) if hidden else {}
         if needed := {n for n in hidden if _troubled(states[n])}:
@@ -520,8 +527,37 @@ class Graph:
     def outputs(self, op):
         return {p: self.records.data[d] for p, d in op["outputs"].items()}
 
-    def _connect(self, name, does, inputs, outputs, *, inline=()):
-        """Create an operation, or replace the inputs of the one with this name."""
+    def step(self, data):
+        """The operation that a decision chose and that makes this, or that this value was written for."""
+        name = self.records.makers.get(data, (self.records.inline.get(data),))[0]
+        op = self.records.ops.get(name)
+        return op if op and "chosen" in op else None
+
+    def is_part_of_step(self, data):
+        """Whether only the chosen step that this value was written for uses it. Then the step says it all."""
+        return data in self.records.inline and len(self.records.users[data]) == 1 and self.step(data) is not None
+
+    def needs(self, data):
+        """The inputs of its producer, and the decision without which it would not be there."""
+        op, step = self.producer(data), self.step(data)
+        return [*(op["inputs"].values() if op else ()), *([step["chosen"]] if step else ())]
+
+    def is_decision(self, data):
+        """Whether these contents say which steps come next."""
+        op = self.producer(data)
+        return bool(op and op["kind"] == "execute" and self.spec_of(op).get("chooses") == op["port"])
+
+    def declaration(self, op):
+        """All that ``use`` said about an operation, to see if someone changed it since."""
+        return {"does": op["does"], "inputs": op["inputs"], "outputs": op["outputs"],
+                "values": {p: self.records.data[op["inputs"][p]]["content"] for p in op.get("inline", ())}}
+
+    def _connect(self, name, does, inputs, outputs, *, inline=(), chosen=None):
+        """Create an operation, or replace the inputs of the one with this name.
+
+        ``chosen`` is the decision that it comes from. Without one it is
+        somebody's own, also if a decision chose it before.
+        """
         check_name(name)
         if self._find(name):
             raise Error(f"{name!r} is already data")
@@ -539,10 +575,13 @@ class Graph:
             if known.pop(target, None) == port:
                 continue
             if maker := self.producer(target):
-                raise Error(f"{target!r} is already produced by {maker['name']!r}")
+                dropped = "chosen" in maker and self.states([target])[target]["state"] == UNCHOSEN
+                raise Error(f"{target!r} is already produced by {maker['name']!r}" + (
+                    f", a step that is no longer chosen. Choose another name, or remove that step with praxic remove "
+                    f"{maker['name']} --cascade" if dropped else ""))
             if row["path"] or row["kind"] == "file" and row["content"]:
                 raise Error(f"{target!r} is an existing file. Choose another name for the output")
-        op = self.records.put_op(name, does, inputs, outputs, inline=inline)
+        op = self.records.put_op(name, does, inputs, outputs, inline=inline, chosen=chosen)
         for target in known:
             self._disown(target)
         self._drop_rules(name, inputs, outputs)
@@ -554,7 +593,7 @@ class Graph:
         """An operation stopped producing this. A claim becomes an assumption again."""
         if self.data(name)["kind"] == "claim":
             self.records.put_data(name, run=None, because={})
-        elif self.records.users.get(name):
+        elif self.records.users.get(name) or self.records.chosen.get(name):
             raise Error(f"{name!r} would lose its producer, but other operations use it")
         else:
             self.records.drop_data(name)
@@ -831,12 +870,15 @@ class Graph:
                     continue
                 if row := records.data.get(key):
                     doomed[key] = row["kind"]
-                    maker = records.makers.get(key)
-                    todo += [*records.users.get(key, ()), *(maker[:1] if maker else ())]
+                    maker = records.makers.get(key) or (step := self.step(key)) and (step["name"],)
+                    todo += [*records.users.get(key, ()), *records.chosen.get(key, ()), *(maker[:1] if maker else ())]
                 else:
                     doomed[key] = "operation"
                     # Claims outlive their judgment or proof and become assumptions.
-                    todo += [d for d in records.ops[key]["outputs"].values() if records.data[d]["kind"] != "claim"]
+                    op = records.ops[key]
+                    todo += [d for d in op["outputs"].values() if records.data[d]["kind"] != "claim"]
+                    if "chosen" in op:  # its values came from the decision too
+                        todo += [op["inputs"][port] for port in op.get("inline", ())]
             reasons = [r for r in records.rules.values() if r["claim"] in doomed and r["owner"] not in doomed]
             if reasons and not cascade:
                 raise Error(f"{reasons[0]['claim']!r} is a reason in the map of {reasons[0]['owner'].removeprefix(TEMPLATE)!r}")
@@ -879,16 +921,12 @@ class Graph:
         return found
 
     def _require_acyclic(self, names):
-        """Only real inputs can form a circle. See Links.evidence for claims."""
-        start = [n for n in names if self.records.users.get(n)]
+        """Only real inputs and choices can form a circle. See Links.evidence for claims."""
+        start = [n for n in names if self.records.users.get(n) or self.records.chosen.get(n)]
         if not start:
             return
 
-        def used(key):
-            op = self.producer(key)
-            return op["inputs"].values() if op else ()
-
-        self._sorted({key: set(used(key)) for key in self._reach(start, used)})
+        self._sorted({key: set(self.needs(key)) for key in self._reach(start, self.needs)})
 
     def _order(self, names, links):
         """Data with everything they need first."""
@@ -928,12 +966,20 @@ class Graph:
         while level:
             below = []
             for key in level:
-                maker = self.producer(key)
-                if maker is None:
+                maker, step = self.producer(key), links.step(key)
+                if maker is None and step is None:
                     assumptions.append(key)
                     continue
                 if levels is not None and depth >= levels:
                     stopped.append(key)
+                    continue
+                by = step and step["chosen"]
+                if by and by not in seen:
+                    seen.add(by)
+                    below.append(by)
+                if maker is None:
+                    steps[key] = {"operation": step["name"], "kind": "value", "rests_on": [], "chosen_by": by,
+                                  "contents": self.contents(self.data(key))}
                     continue
                 followed, skipped, unused = [], [], []
                 for edge in links.edges(key):
@@ -948,6 +994,7 @@ class Graph:
                     "operation": maker["name"],
                     "kind": maker["kind"],
                     "rests_on": list(dict.fromkeys(followed)),
+                    **({"chosen_by": by} if by else {}),
                     **({"skipped": skipped} if skipped else {}),
                     **({"does_not_count": unused} if unused else {}),
                 }
@@ -973,11 +1020,14 @@ class Graph:
         gone = {n for n in found if n not in stopped and not _troubled(states[n])
                 and "does_not_count" not in steps.get(n, {})}
 
+        def sources(step):
+            return [*step.get("rests_on", ()), *([step["chosen_by"]] if "chosen_by" in step else [])]
+
         def behind(names):
             """The first data beyond these that stay in the trace."""
             seen, todo, reached = set(names), list(names), {}
             while todo:
-                for other in steps.get(todo.pop(), {}).get("rests_on", ()):
+                for other in sources(steps.get(todo.pop(), {})):
                     if other not in gone:
                         reached[other] = None
                     elif other not in seen:
@@ -989,10 +1039,12 @@ class Graph:
         for name, step in steps.items():
             if name in gone:
                 continue
-            if passed := [n for n in step["rests_on"] if n in gone]:
+            if passed := [n for n in sources(step) if n in gone]:
                 further = behind(passed)
                 step = {**step, "rests_on": [n for n in step["rests_on"] if n not in gone], "left_out": len(passed),
                         **({"through_hidden": further} if further else {})}
+                if step.get("chosen_by") in gone:
+                    del step["chosen_by"]
             shown[name] = step
         report["steps"] = shown
         report["assumptions"] = [a for a in report["assumptions"] if a["name"] not in gone]
@@ -1006,7 +1058,7 @@ class Graph:
         found = {}
         for key, step in steps.items():
             maker = links.maker(key)
-            if maker["kind"] != "execute" or not (run := self.run_of(key)):
+            if step["kind"] != "execute" or not (run := self.run_of(key)):
                 continue
             facts = run["facts"]
             path, used = facts["program"]["path"], facts["program"]["digest"]
@@ -1051,7 +1103,7 @@ class Graph:
         """Every assumption in the study: data that something rests on and nothing produces. Hides none."""
         links, names = Links(self), self.names()
         used = {e.follows for n in names for e in links.edges(n)}
-        rows = [self.data(n) for n in sorted(names) if not self.producer(n)]
+        rows = [self.data(n) for n in sorted(names) if not self.producer(n) and not links.step(n)]
         return [self._brief(r) for r in rows if r["kind"] == "claim" or r["name"] in used]
 
     def affects(self, name=None, *, levels=None, select=None, include_hidden=False, _links=None):
@@ -1070,7 +1122,8 @@ class Graph:
             return [o for o, e in links.users(key) if e.input == key and not e.ignored]
 
         def touched(key):
-            return [o for o, e in links.users(key) if e.follows == key or not e.ignored]
+            # A step keeps its value if its decision changes, but may lose its place.
+            return [*(o for o, e in links.users(key) if e.follows == key or not e.ignored), *links.chosen(key)]
 
         # A short path through a claim can hide a longer path through actual inputs.
         # Limit the results shown, keeping the classification of the full walk.
@@ -1162,7 +1215,7 @@ class Graph:
             "name": name,
             "about": row["about"],
             **({"deleted": True} if spec.get("deleted") else {}),
-            **({"env": spec["env"]} if spec.get("env") else {}),
+            **{k: spec[k] for k in ("env", "chooses", "limit", "scope") if spec.get(k)},
             **{k: spec[k] for k in ("argv", "inputs", "files", "outputs", "resources")},
         }
 
@@ -1321,6 +1374,8 @@ class Graph:
                 return {"state": MISSING, "reasons": [{"missing": row["path"]}]}
             if row["content"] and not self.blobs.has(row["content"]):
                 return {"state": MISSING, "reasons": [{"lost": key}]}
+            if step := links.step(key):
+                return self._by_choice(step, CURRENT, [], links)
             return {"state": ASSUMED if row["kind"] == "claim" else CURRENT, "reasons": []}
         run = self.run_of(key)
         reasons = self.differences(key, op, run, links) if run else []
@@ -1332,17 +1387,37 @@ class Graph:
         for edge in links.edges(key):
             for other in sorted(edge.needs, key=lambda n: self.records.data[n]["rank"]):
                 above = links.known.get(other, {"state": CURRENT})["state"]
-                if above in FINE:
-                    continue
+                if above in FINE or "chosen" in op and self.records.inline.get(other) == op["name"] and (
+                        above not in (WITHDRAWN, MISSING)):
+                    continue  # the choice speaks for the values it gave
                 reason = {"rests_on": other, "which_is": above}
                 if reason in reasons:
                     continue
                 reasons.append(reason)
-                if above in (WITHDRAWN, UNSUPPORTED):
-                    state = UNSUPPORTED
-                elif state == CURRENT:
-                    state = WAITING
+                state = self._below(state, above)
+        found = self._by_choice(op, state, reasons, links) if "chosen" in op else {"state": state, "reasons": reasons}
+        if found["state"] == CURRENT and (why := links.steps(key)[1]):
+            return {"state": UNFOLLOWED, "reasons": [{"not_followed": why}]}
+        return found
+
+    def _by_choice(self, step, state, reasons, links):
+        """What the state becomes, considering whether its decision still wants this step."""
+        by = step["chosen"]
+        steps, why = links.steps(by)
+        above = links.known.get(by, {"state": UNFOLLOWED if why else CURRENT})["state"]
+        if above == UNCHOSEN or above in FINE and step["name"] not in steps:
+            why = {"rests_on": by, "which_is": above} if above == UNCHOSEN else {"no_longer_chosen_by": by}
+            return {"state": UNCHOSEN, "reasons": [why, *(r for r in reasons if r != why)]}
+        if above not in FINE:
+            return {"state": self._below(state, above), "reasons": [*reasons, {"rests_on": by, "which_is": above}]}
         return {"state": state, "reasons": reasons}
+
+    @staticmethod
+    def _below(state, above):
+        """What a result becomes if something that it rests on is not fine."""
+        if above in (WITHDRAWN, UNSUPPORTED, UNCHOSEN):
+            return UNSUPPORTED
+        return WAITING if state == CURRENT else state
 
     def check(self, *names, levels=None, select=None, include_hidden=False):
         """Compare results with what the graph says now. Runs nothing.
@@ -1455,7 +1530,8 @@ class Graph:
             "templates": [self.template_spec(t) for t in self.templates() if select is None or TEMPLATE + t in used],
             "operations": [
                 {"name": op["name"], "kind": op["kind"], **self._template_of(op),
-                 "inputs": op["inputs"], "outputs": op["outputs"]}
+                 "inputs": op["inputs"], "outputs": op["outputs"],
+                 **({"chosen_by": op["chosen"]} if "chosen" in op else {})}
                 for op in ops
             ],
         }

@@ -13,6 +13,10 @@ from ..store import Error, digest
 class Rejected(Error):
     """Raise only if the service definitively refused the request without accepting it."""
 
+    def __init__(self, message, *, later=False):
+        super().__init__(message)
+        self.later = later
+
 
 class UnconfirmedReply(Error):
     """Keep the original reply separate from the ID confirmed by a later poll."""

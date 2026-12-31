@@ -30,8 +30,8 @@ from contextlib import contextmanager
 
 from ..store import Error
 
-VERSION = 14
-OLDER = 9, 10, 11, 12, 13  # these can be read, and the first change makes them current
+VERSION = 15
+OLDER = 9, 10, 11, 12, 13, 14  # these can be read, and the first change makes them current
 WITH_POOLS = 11  # the first format that keeps the state of the pools
 WITH_TAGS = 12
 WITH_IMPORTS = 13
@@ -49,6 +49,7 @@ CREATE TABLE data (
     lean TEXT,                            -- optional Lean proposition of a claim
     about TEXT NOT NULL DEFAULT '',
     withdrawn TEXT,                       -- the reason, or NULL
+    followed TEXT,                        -- a decision: which contents were read, and the steps they gave
     CHECK (path IS NULL OR content IS NULL),
     CHECK ((kind = 'template') = (command IS NOT NULL))
 ) STRICT;
@@ -59,7 +60,9 @@ CREATE TABLE operation (
     does TEXT NOT NULL,     -- declared: a template by name. Happened: its digest. Or judgment, lean, ...
     inputs TEXT NOT NULL,   -- declared: name or {"inline": name} per port. Happened: digest[/file name]
     outputs TEXT NOT NULL,  -- {port: name of data}, or {port: digest}
-    happened TEXT           -- when, where and how, or who judged. NULL if only declared
+    -- Happened says when, where and how, or who judged. Chosen names the decision that chose this step.
+    happened TEXT,
+    chosen TEXT
 ) STRICT;
 CREATE INDEX operation_does ON operation (does) WHERE happened IS NOT NULL;
 -- Without a rule an output depends on an input. See links.py.
@@ -90,7 +93,9 @@ CREATE TABLE pool (
     outcomes TEXT NOT NULL DEFAULT '{}',  -- {slot: final job state}
     problems TEXT NOT NULL DEFAULT '[]',  -- those in the final report, saved before the folder moves
     delivered TEXT NOT NULL DEFAULT '[]', -- those that reached a caller
-    machine TEXT                        -- adapter identity, even if the pool folder disappears
+    -- Keep the adapter identity and the targets of the follower even if the pool folder disappears.
+    machine TEXT,
+    follower TEXT
 ) STRICT;
 CREATE TABLE batch (
     name TEXT PRIMARY KEY,
@@ -137,7 +142,8 @@ CREATE TABLE imported (
     taken TEXT NOT NULL                 -- when the other study was like this
 ) STRICT
 """
-_DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn")
+_DATA = ("name", "kind", "path", "content", "run", "because", "command", "lean", "about", "withdrawn",
+         "followed")
 _RULE = ("id", "owner", "output", "input", "depends", "claim", "given", "pinned", "marked")
 TEMPLATE = "template "
 
@@ -182,6 +188,10 @@ class Records:
             self.db.close()
             raise Error("This study uses the machine adapter prototype's format 12. "
                         "Open it with the version that created it")
+        if version in (12, 13) and any(row["name"] == "followed" for row in self.db.execute("PRAGMA table_info(data)")):
+            self.db.close()
+            raise Error(f"This study uses the decisions prototype's format {version}. "
+                        "Open it with the version that created it")
         self.refresh()
 
     @property
@@ -199,13 +209,19 @@ class Records:
                 if (version := self.version) in OLDER:
                     if version < WITH_POOLS:
                         self._create(POOLS)
-                    else:
-                        self.db.execute("ALTER TABLE pool ADD COLUMN machine TEXT")
                     if version < WITH_TAGS:
                         self._create(TAGS)
                     if version < WITH_IMPORTS:
                         self._create(IMPORTED)
                     self.db.execute(f"PRAGMA user_version = {VERSION}")
+
+    def _add_columns(self):
+        """What a study of an older format lacks. Without another change this is undone again."""
+        for table, column in (("data", "followed"), ("operation", "chosen"),
+                              ("pool", "machine"), ("pool", "follower")):
+            there = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
+            if there and column not in there:  # formats before 11 have no table for pools yet
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     def _load(self):
         """Read everything. Call it inside a transaction."""
@@ -215,15 +231,20 @@ class Records:
         self.data, self.ops, self.rules = {}, {}, {}  # declared records, in the order of declaration
         self.op_ids = {}  # distinguishes a new operation after removal, even under the same name
         self.makers, self.users = {}, {}  # {data: (operation, port)}, {data: {operation: None}}
+        self.inline = {}  # {value: the operation that it was written for}
+        self.chosen = {}  # {decision: {operation that it chose, now or earlier: None}}
         self.about = {}  # {operation or template: {id of a rule about it: None}}
         self._runs = {row["id"]: row for row in self.db.execute(  # nobody can clean these away during a look
             "SELECT * FROM operation WHERE id IN (SELECT run FROM data)")}
         self._rank = itertools.count()
         for row in self.db.execute("SELECT * FROM data ORDER BY rowid"):
-            self.data[row["name"]] = {**dict(row), "because": json.loads(row["because"]), "rank": next(self._rank)}
+            row = {"followed": None, **dict(row)}  # an older format has no such column
+            self.data[row["name"]] = {**row, "because": json.loads(row["because"]), "rank": next(self._rank),
+                                      "followed": row["followed"] and json.loads(row["followed"])}
         for row in self.db.execute("SELECT * FROM operation WHERE happened IS NULL ORDER BY id"):
             self.op_ids[row["name"]] = row["id"]
-            self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"])))
+            self._add(_declared(row["name"], row["does"], json.loads(row["inputs"]), json.loads(row["outputs"]),
+                                dict(row).get("chosen")))
         for row in self.db.execute("SELECT * FROM rule ORDER BY id"):
             self._add_rule({**dict(row), **{k: json.loads(row[k]) for k in ("given", "pinned")}})
         self.tags, self.tagged = {}, {}  # {tag: {hidden, about}}, {data: {tag: {source}}}
@@ -277,12 +298,15 @@ class Records:
             version = self.version
             if version and self._seen != self._now():
                 self._load()
+            if version in OLDER:
+                self._add_columns()
             changes = self.db.total_changes
             yield
             if not pretend:
-                if version in OLDER and self.db.total_changes != changes:
+                changed = self.db.total_changes != changes or self.version != version
+                if version in OLDER and changed:
                     self.require_current()
-                self.db.execute("COMMIT")
+                self.db.execute("COMMIT" if changed or version not in OLDER else "ROLLBACK")
                 done = True
         finally:
             if not done:
@@ -291,6 +315,20 @@ class Records:
                 self._seen = None
                 if self.version:
                     self.refresh(now=True)
+
+    @contextmanager
+    def attempt(self):
+        """A part of an ``edit`` that is undone completely if it fails, while the rest stays."""
+        self.db.execute("SAVEPOINT attempt")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK TO attempt")
+            self.db.execute("RELEASE attempt")
+            self._load()
+            self.loads -= 1  # nothing came in from elsewhere
+            raise
+        self.db.execute("RELEASE attempt")
 
     def _change(self, sql, *args):
         assert self.db.in_transaction, "Change records only inside edit()"
@@ -311,7 +349,8 @@ class Records:
         if fields.get("run"):
             self.run(fields["run"])  # keep it, someone else may clean it away
         if fields:
-            values = [json.dumps(v) if k == "because" else v for k, v in fields.items()]
+            values = [json.dumps(v) if k in ("because", "followed") and v is not None else v
+                      for k, v in fields.items()]
             self._change(f"UPDATE data SET {', '.join(f'{k} = ?' for k in fields)} WHERE name = ?", *values, name)
             self.data[name] = {**self.data[name], **fields}
         return self.data[name]
@@ -356,17 +395,17 @@ class Records:
 
     # Declared operations
 
-    def put_op(self, name, does, inputs, outputs, *, inline=()):
+    def put_op(self, name, does, inputs, outputs, *, inline=(), chosen=None):
         inputs = {p: {"inline": d} if p in inline else d for p, d in inputs.items()}
         saved = self._change(
-            "INSERT INTO operation (name, does, inputs, outputs) VALUES (?, ?, ?, ?) ON CONFLICT (name) "
-            "DO UPDATE SET does = excluded.does, inputs = excluded.inputs, outputs = excluded.outputs",
-            name, does, json.dumps(inputs), json.dumps(outputs))
+            "INSERT INTO operation (name, does, inputs, outputs, chosen) VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) "
+            "DO UPDATE SET does = excluded.does, inputs = excluded.inputs, outputs = excluded.outputs, "
+            "chosen = excluded.chosen", name, does, json.dumps(inputs), json.dumps(outputs), chosen)
         if name in self.ops:
             self._forget(self.ops[name])
         else:
             self.op_ids[name] = saved.lastrowid
-        return self._add(_declared(name, does, inputs, outputs))
+        return self._add(_declared(name, does, inputs, outputs, chosen))
 
     def drop_op(self, name):
         self._change("DELETE FROM operation WHERE name = ? AND happened IS NULL", name)
@@ -379,6 +418,10 @@ class Records:
             self.makers[data] = op["name"], port
         for data in op["inputs"].values():
             self.users.setdefault(data, {})[op["name"]] = None
+        for port in op.get("inline", ()):
+            self.inline[op["inputs"][port]] = op["name"]
+        if by := op.get("chosen"):
+            self.chosen.setdefault(by, {})[op["name"]] = None
         return op
 
     def _forget(self, op):
@@ -386,6 +429,10 @@ class Records:
             self.makers.pop(data, None)
         for data in op["inputs"].values():
             self.users[data].pop(op["name"], None)
+        for port in op.get("inline", ()):
+            self.inline.pop(op["inputs"][port], None)
+        if by := op.get("chosen"):
+            self.chosen[by].pop(op["name"], None)
 
     # Rules
 
@@ -473,11 +520,12 @@ class Records:
             "AND id NOT IN (SELECT run FROM data WHERE run IS NOT NULL)").rowcount
 
 
-def _declared(name, does, inputs, outputs):
+def _declared(name, does, inputs, outputs, chosen=None):
     inline = [p for p, d in inputs.items() if isinstance(d, dict)]
     names = {p: d["inline"] if isinstance(d, dict) else d for p, d in inputs.items()}
     return {"name": name, "does": does, "kind": "execute" if does.startswith(TEMPLATE) else does,
-            "inputs": names, "outputs": dict(outputs), **({"inline": inline} if inline else {})}
+            "inputs": names, "outputs": dict(outputs), **({"inline": inline} if inline else {}),
+            **({"chosen": chosen} if chosen else {})}
 
 
 def _happened(row):

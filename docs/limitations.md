@@ -9,25 +9,6 @@ the lessons, and design the feature again for the graph.
 
 ## Most wanted
 
-### Operations created during a run
-
-A worker cannot itself look at a result
-and decide what to compute next, such as refining a mesh until the error is small
-enough or continuing only the best branch of a search.
-
-**For now**, loop in a script: declare, run, read the result, declare the next
-step. This works, and the graph stays complete. The cost is that the script must
-keep running. It can [add work to an open pool](../praxic/guide.md#give-a-running-pool-more-work)
-to avoid a new Slurm submission each round.
-
-**Before**, a task could name a program with `expand(task, outputs)` that returned
-more tasks (`praxic_evidence/pool/planning.py` and `runtime.py`).
-
-**To decide first**: the choice depends on a result and on the code that chose,
-so new operations rest on both. A trace has to show that. We also need a rule for
-operations that a new choice no longer creates, and workers must be able to add
-work without opening the database.
-
 ### Equivalent versions
 
 You cannot say "the new solver gives the same solution as the old one" for just
@@ -133,6 +114,57 @@ limits on CPUs, memory and concurrent jobs per user.
   gone, verify that its processes have
   stopped before using `collect POOL --confirm-ended`.
 
+## Results that choose the next steps
+
+See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
+
+- **Something has to stay alive.** Workers cannot open the study, so another
+  process has to read each decision. Locally that is `praxic run`. For submitted jobs it is
+  `praxic follow`, which has to run on the host that makes all changes, usually a
+  login node. If it dies, the jobs finish what they were given and then nothing
+  new starts until you run the same command again. If your site forbids small
+  long-running processes there, call `praxic submit` again after each `collect`,
+  or run `praxic run` inside one job. The node of that job is then the only host
+  that may change the study.
+- **After a crash, `praxic run` first reports** the interrupted run and stops
+  once. Use `praxic collect; praxic run TARGET` when you restart it automatically.
+- **`praxic run` works in rounds.** It reads decisions once everything of the
+  round has ended, so a quick branch waits for a slow one. Start one `praxic run`
+  per branch in separate processes. `follow` reads each decision when it looks,
+  every 30 seconds by default.
+- **You cannot build on a step that nobody chose yet**, because its result has no
+  name in the study. Let the rule choose that work too, for example a plot
+  together with the last solve. After the first run you can build on a step that
+  [always has the same name](../praxic/guide.md#let-results-choose-the-next-steps).
+- **A part cannot predict future choices.** If the rule may name other templates or
+  data on its next run, include them in the part or extract the whole study.
+- **Steps that are no longer chosen stay**, with their results. `check` without names
+  counts them as not current until you remove them. Name your targets, or
+  follow the suggestion in `status`.
+- **A step belongs to one decision.** Two decisions that want the same work
+  each need their own names for it. The work still runs once, with two exceptions: a
+  pool of `submit` or `add` and another one start it at the same time, or one of its
+  inputs is only made in the same batch, so nobody can tell yet that it is equal.
+- **Name a decision or a step, not a value written in a step** (`solve-20.panels`). If the rule
+  stops writing that value during the call, `run` ends with exit `2`, and `follow` after ten minutes.
+  The results are kept. Run it again with another name.
+- **`follow` gives new steps to an open job only if all of them fit.** Otherwise all go to a
+  new job, so a small step can wait in the queue with a large one.
+- **A command must not change its own source files.** If one secretly changes a file that is declared as
+  an input, its result is out of date at once and `follow` runs it again without end. Write
+  to declared outputs only.
+- **A restarted `follow` counts lost allocations from zero.** Work that never fits its walltime
+  gets three allocations per start. The suggested service does not start
+  again after `follow` gave up on such work, only after a crash. Give a walltime that fits.
+- **If the connection breaks during `sbatch`**, `follow` cannot tell whether there is a job.
+  It never submits the same work again by itself, and after ten minutes it needs you. See
+  [what to do](../praxic/guide.md#keep-it-going-without-you).
+- **Use one `follow` for the same targets.** Two would share their pools, and the
+  first to finish closes them. The other then submits a new one.
+- **After a kill, also by `systemctl stop`, nobody closes the pools.** Their jobs end by themselves
+  after `--idle-seconds`, or go on once `follow` is started again.
+- **Tried only with a stand-in for Slurm.** Start with a small study on a real cluster.
+
 ## Running work
 
 - **Leaving an agent session** can kill local workers and collectors,
@@ -140,7 +172,7 @@ limits on CPUs, memory and concurrent jobs per user.
   on the writer host where available. Check the service log and the
   named pool before restarting. Services can stop at logout or shutdown.
 - **Before switching versions**, finish all active batches and collect
-  reports with the submitting version. A study from before format 14 with an open
+  reports with the submitting version. A study from before format 15 with an open
   pool or an unread failure can be read, but refuses every change until then.
   Since format 11 Praxic keeps reservations in the database. Moving files cannot release
   them. Use the submitting checkout to finish recovery. For formats 9 and 10
@@ -217,7 +249,7 @@ limits on CPUs, memory and concurrent jobs per user.
   - If a worker vanishes on another node, its last heartbeat can delay a check of the
     machine by about a minute. Keep the supplier's adapter available to waiting workers.
   - Work can only wait for an operation that is declared and already in a pool, not
-    for one that depends on a later choice.
+    for a step that a decision has yet to declare. Use `follow` on the decision.
   - The Slurm conditions were only tested with stand-ins for its commands.
 - **Damaged results** can still be repaired while workers are live.
   Close the pool and collect after the workers leave to release the affected
@@ -397,7 +429,7 @@ limits on CPUs, memory and concurrent jobs per user.
   ports. Linking an identical later build can change the source shown in
   a trace while the result stays current. Keep the study script in Git
   and [copy the study before changing it](../praxic/guide.md#build-the-executable-from-source).
-- **Studies in formats 9 to 13** can be read. The first change makes them format 14,
+- **Studies in formats 9 to 14** can be read. The first change makes them format 15,
   which earlier versions refuse. Finish and collect older batches with the
   version that submitted them. Format 9 did not mark inline values, so a clone
   shares them, and repeating `use` with `-i n:=0` is refused. Use `-i n=OPERATION.n`
@@ -405,9 +437,9 @@ limits on CPUs, memory and concurrent jobs per user.
 - **Automatic file names depend on the study.** A template declared before the
   names `in-x` and `out-y` keeps `x` and `y` when you declare it again, but the same
   script gives the new names in a new study. Look in `praxic plan`, or name the files.
-- **The separate machine adapter prototype** also used format 12, with a different
-  database layout. Open studies made there with the prototype. There is no automatic
-  conversion for those studies.
+- **The separate prototypes** used different layouts for machine adapters (12)
+  and decisions (12 and 13). Open those studies with the version that made them.
+  There is no automatic conversion.
 - **No migration** from studies of the old system before format 9.
 - **No protection against cheating.** Anyone who can write to the study can change
   its record.

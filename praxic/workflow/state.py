@@ -31,6 +31,7 @@ class Record(NamedTuple):
     request: dict | None = None  # the request that got no clean reply
     outcomes: dict = {}  # slot -> final job state, plus "disputes" mapping each disputed ID to the other name
     machine: dict | None = None
+    follower: dict | list | None = None  # the targets of the praxic follow that started it and may close it
     batches: dict = {}
 
     @property
@@ -110,9 +111,9 @@ class State:
 
     # Change -----------------------------------------------------------------
 
-    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None, machine=None):
-        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes, machine) VALUES (?, ?, ?, ?, ?, ?)",
-                  name, _dump(owner), _dump(jobs), _dump(request), _dump(outcomes or {}), _dump(machine))
+    def add_pool(self, name, *, owner=None, jobs=None, request=None, outcomes=None, machine=None, follower=None):
+        self._run("INSERT INTO pool (name, owner, jobs, request, outcomes, machine, follower) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  name, *map(_dump, (owner, jobs, request, outcomes or {}, machine, follower)))
 
     def add_batch(self, pool, name, number, operations, *, admitted, reserve=None):
         """Reserve the operations, all or none. ``reserve`` leaves out those that were already imported."""

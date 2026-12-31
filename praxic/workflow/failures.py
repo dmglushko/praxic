@@ -9,6 +9,25 @@ from ..graph import exact
 from . import engine
 
 
+def inputs(task, results):
+    """{port: what the command gets}, None if another command of its batch has not made it."""
+    return {port: exact(engine._key(ref, results), ref["name"]) for port, ref in task["inputs"].items()}
+
+
+def asked(task):
+    """The limits the step requested before sharing a command."""
+    return task.get("asked") or task["resources"]
+
+
+def requests(manifest):
+    """Each command represents every request that shared it, even after a step gets a result elsewhere."""
+    found = {name: [asked(task)] for name, task in manifest["tasks"].items()}
+    for twin in manifest["twins"].values():
+        if "resources" in twin:  # earlier format 8 batches kept only the command's limits
+            found[twin["of"]].append(asked(twin))
+    return found
+
+
 def update(state, pool, batch, manifest, pending, results, report):
     """Only newly collected commands count. Earlier polls can be in this report too."""
     for name in pending:
@@ -18,23 +37,27 @@ def update(state, pool, batch, manifest, pending, results, report):
             state.clear_failure(name)
         elif outcome in ("failed", "blocked") and "declaration" in task:
             result = results[task.get("of", name)]
-            # Resolve inputs made earlier in this same batch from its publications.
-            inputs = {port: exact(engine._key(ref, results), ref["name"]) for port, ref in task["inputs"].items()}
             entry = {
                 "pool": pool.name, "batch": batch.name, "directory": str(batch.relative_to(pool)),
-                "declaration": task["declaration"], "inputs": inputs, "logs": [],
+                "declaration": task["declaration"], "inputs": inputs(task, results), "logs": [],
             }
             if outcome == "blocked":
                 entry["blocked_by"] = result.get("blocked_by") or task["of"]
-            else:
+            if "blocked_by" not in result:
+                # A shared failure belongs to each participant. A missing parent ran no such command.
+                command = task.get("of", name)
+                if command != name:
+                    entry["ran"] = inputs(manifest["tasks"][command], results)
+                if "operation" in task:
+                    entry.update(operation=task["operation"], recipe=task["recipe"], resources=asked(task))
                 log = result.get("facts", {}).get("log_file")
-                entry.update(error=result["error"], logs=[log] if log else report["logs"][name])
+                entry.update(error=result["error"], logs=[log] if log else report["logs"][command])
             state.set_failure(name, entry)
 
 
-def describe(home, failure):
+def describe(home, failure, *, command=False):
     """The same publication moves from an active pool to its archive."""
-    if "blocked_by" in failure:
+    if "blocked_by" in failure and not command:
         return {"batch": failure["batch"], "blocked_by": failure["blocked_by"]}
     logs = [str(found.relative_to(home.parent)) for path in failure["logs"] if (found := log(home, failure, path))]
     return {"batch": failure["batch"], "error": failure["error"], "logs": logs,
