@@ -3,10 +3,13 @@
 A file is either a borrowed output of a cached run (digest), a private file
 (token), or a record of what is gone. Tokens are never assigned twice. A
 collector commits the disposal before unlinking, so even a late unlink from
-another host cannot touch anything that has since become useful.
+another host cannot touch anything that has since become useful. Equal
+private files may share an inode, never a token. Their content hash is
+only a hint for linking and has no place in the graph.
 """
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -41,7 +44,24 @@ def _private(home, token):
     return home / "kept" / token
 
 
-def _keep(home, path, *, move=False, link=False, token=None):
+def _snapshot(path, target, file):
+    """Hash while copying. A writer may still have the scratch inode open."""
+    sha = hashlib.sha256()
+    left = file["bytes"]
+    with path.open("rb") as source, target.open("xb") as out:
+        while left and (chunk := source.read(min(left, 1 << 20))):
+            sha.update(chunk)
+            if chunk.count(0) == len(chunk):
+                out.seek(len(chunk), 1)  # Keep holes in sparse checkpoints.
+            else:
+                out.write(chunk)
+            left -= len(chunk)
+        out.truncate()
+    file["bytes"] -= left
+    file["content"] = sha.hexdigest()
+
+
+def _keep(home, path, *, move=False, link=False, token=None, snapshot=None):
     token = token or secrets.token_hex(16)
     target = _private(home, token)
     target.parent.mkdir(exist_ok=True)
@@ -60,7 +80,10 @@ def _keep(home, path, *, move=False, link=False, token=None):
         else:
             return token
     try:
-        shutil.copyfile(path, target)
+        if snapshot is None:
+            shutil.copyfile(path, target)
+        else:
+            _snapshot(path, target, snapshot)
         target.chmod(0o444)
     except OSError:
         target.unlink(missing_ok=True)
@@ -72,10 +95,49 @@ def _lost(file, why):
     file.update(reason=why, dropped=time.time())
 
 
+class _Copies:
+    """Hints only. A collector may remove any candidate before link succeeds."""
+
+    def __init__(self):
+        self.paths = {}
+        self.checked = set()
+
+    def index(self, records):
+        for _, entry in _entries(records, "WHERE bytes >= 0"):
+            for file in entry["files"].values():
+                if "token" in file and "content" in file:
+                    self.paths[file["content"]] = _private(records.home, file["token"])
+
+    def remember(self, home, file):
+        path = _private(home, file["token"])
+        self.paths[file["content"]] = path
+        self.checked.add(path)
+
+    def link(self, home, key, token, current=None):
+        """Link under a fresh name. Verify an existing copy before trusting it."""
+        if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
+            return False
+        target = _private(home, token)
+        source = self.paths.get(key, home / "blobs" / key)
+        try:
+            if current and source.samefile(_private(home, current)):
+                return False
+            os.link(source, target)
+        except OSError:
+            return False
+        with suppress(OSError):
+            if source in self.checked or hash_file(target) == key:
+                return True
+        with suppress(OSError):
+            target.unlink(missing_ok=True)
+        return False
+
+
 class Allowance:
     """Bound even a batch that nobody collects while this worker keeps failing."""
 
     def __init__(self, budget):
+        self.copies = _Copies()
         self.left = budget
         self.lock = threading.Lock()
 
@@ -89,7 +151,17 @@ class Allowance:
             # Never change an outside file through a hard link.
             if info.st_nlink == 1:
                 path.chmod(0o444)
-            file["token"] = _keep(home, path, move=info.st_nlink == 1)
+            if not info.st_size:
+                file["token"] = _keep(home, path, move=info.st_nlink == 1)
+                return
+            file["token"] = _keep(home, path, snapshot=file)
+            with self.lock:
+                token = secrets.token_hex(16)
+                if self.copies.link(home, file["content"], token):
+                    with suppress(OSError):
+                        _private(home, file["token"]).unlink()
+                    file["token"] = token
+                self.copies.remember(home, file)
         except OSError:
             with self.lock:
                 self.left += info.st_size
@@ -183,6 +255,8 @@ def _files(saved):
         if isinstance(file.get("token"), str) and re.fullmatch("[0-9a-f]{32}", file["token"]):
             if type(file.get("bytes")) is int and 0 <= file["bytes"] < 2**63:
                 files[name] = {"token": file["token"], "bytes": file["bytes"]}
+                if isinstance(key := file.get("content"), str) and re.fullmatch("[0-9a-f]{64}", key):
+                    files[name]["content"] = key
         elif isinstance(file.get("dropped"), (float, int)) and isinstance(file.get("reason"), str):
             files[name] = {k: file[k] for k in ("bytes", "dropped", "reason") if k in file}
     return files
@@ -195,6 +269,8 @@ def collect(records, batch, manifest, results, pending, *, final):
     for name, twin in manifest["twins"].items():
         names[twin["of"]][name] = twin.get("results", {})
 
+    copies = _Copies()
+
     def remember(name, result, log):
         origin = f"{batch.name}/{log or name}"
         if records.db.execute("SELECT 1 FROM attempt WHERE origin = ?", (origin,)).fetchone():
@@ -206,6 +282,15 @@ def collect(records, batch, manifest, results, pending, *, final):
             with suppress(OSError, ValueError):
                 saved = json.loads((batch / "work" / Path(log).name).read_bytes()) if not result else result.get("files", {})
                 files = _files(saved)
+        for file in files.values():
+            if "content" in file:
+                if not copies.paths:
+                    copies.index(records)
+                token = secrets.token_hex(16)
+                if copies.link(records.home, file["content"], token, file["token"]):
+                    _discard(records, file)
+                    file["token"] = token
+                copies.remember(records.home, file)
         if run:
             for port, key in result["outputs"].items():
                 files[task["outputs"][port]] = {"digest": key}
@@ -309,6 +394,7 @@ def release(study):
                         _lost(file, "limit")
                     else:
                         file["token"] = _keep(study.home, source, link=True)
+                        file["content"] = file["digest"]
                         live.add(file["token"])
                 except FileNotFoundError:
                     _lost(file, "missing")
@@ -393,6 +479,7 @@ def report(study, name):
                     info = path.stat()
                     if stat.S_ISREG(info.st_mode):
                         file.update(path=str(path), bytes=info.st_size)
+            file.pop("content", None)
             if file.pop("token", None):
                 used += file["bytes"]
         log = _log(study, entry)
@@ -411,6 +498,8 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
     records = here.records
     budget = limit(records)
     pending = {}
+    copies = _Copies()
+    copies.index(records)
     for row, entry in _entries(there.records):
         names = {renamed(op): {renamed(name): port for name, port in outputs.items()}
                  for op, outputs in entry["names"].items()
@@ -456,7 +545,9 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
                         key = origin, filename
                         file["token"] = copied.get(key) or secrets.token_hex(16)
                         if key not in copied:
-                            pending[file["token"]] = key, path
+                            if "digest" in file:
+                                file["content"] = file["digest"]
+                            pending[file["token"]] = key, path, file.get("content")
                 except OSError as exc:
                     _lost(file, "missing at transfer" if isinstance(exc, FileNotFoundError) else str(exc))
         if not old or _log(here, entry) is None:
@@ -466,10 +557,14 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
     trim(records)
     # A study can have terabytes in reuse that a part takes only as history.
     # Decide what fits before copying a single private file.
-    for token, (key, path) in pending.items():
+    for token, (key, path, content) in pending.items():
         if not records.db.execute("SELECT 1 FROM disposal WHERE token = ?", (token,)).fetchone():
             try:
-                copied[key] = _keep(here.home, path, token=token)
+                if not content or not copies.link(here.home, content, token):
+                    _keep(here.home, path, token=token)
+                if content:
+                    copies.paths[content] = _private(here.home, token)
+                copied[key] = token
             except OSError as exc:
                 origin, filename = key
                 row, entry = next(_entries(records, "WHERE origin = ?", (origin,)))

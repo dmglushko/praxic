@@ -62,6 +62,73 @@ class History(EngineCase):
         self.assertEqual(set(run["files"]), {"out-o", "in-a"})
         self.assertEqual(data(run, "in-a"), b"after!")
 
+    def test_equal_checkpoints_share_space_across_batches_and_studies(self):
+        s = self.study
+        self.commands("printf abc > checkpoint; exit 1", 2)
+        s.run()
+        s.run()
+        s.clean()
+
+        def check(study):
+            report = study.history()
+            self.assertEqual(report["used"], 12)
+            paths = [Path(run["files"]["checkpoint"]["path"]) for run in report["runs"]]
+            self.assertEqual(len(set(paths)), 4)
+            self.assertTrue(all(path.samefile(paths[0]) for path in paths))
+            self.assertFalse(study.blobs.has(praxic.store.digest(b"abc")))
+            return paths
+
+        paths = check(s)
+        s.extract("part")
+        with praxic.open_study(self.root / "part") as part:
+            self.assertFalse(check(part)[0].samefile(paths[0]))
+        with praxic.open_study(self.root / "other", create=True) as other:
+            other.import_study(self.root / "part", "from")
+            check(other)
+        s.history(remove=s.history()["runs"][0]["id"])
+        self.assertFalse(paths[0].exists())
+        self.assertEqual(s.history(limit=3)["used"], 3)
+        self.assertEqual(paths[-1].read_bytes(), b"abc")
+
+    def test_copy_can_share_a_blob_without_owning_it(self):
+        s = self.study
+        self.commands("printf abc > {o}; cp {o} extra", 1)
+        s.run()
+        run, = s.history()["runs"]
+        self.assertTrue(Path(run["files"]["extra"]["path"]).samefile(run["files"]["out-o"]["path"]))
+        s.history(limit=0)
+        self.assertEqual(s.read("o0"), b"abc")
+
+    def test_open_scratch_writer_cannot_change_another_checkpoint(self):
+        self.commands("printf abc > checkpoint; exit 1", 1)
+        writers = []
+        chmod = Path.chmod
+
+        def opened(path, mode):
+            if path.name == "checkpoint":
+                writers.append(self.enterContext(path.open("ab")))
+            return chmod(path, mode)
+
+        with patch.object(Path, "chmod", opened):
+            self.study.run()
+            self.study.run()
+        for writer in writers:
+            writer.write(b"more")
+            writer.flush()
+        self.assertEqual(len(writers), 2)
+        for run in self.study.history()["runs"]:
+            self.assertEqual(data(run, "checkpoint"), b"abc")
+
+    def test_damaged_checkpoint_is_never_used_for_a_new_run(self):
+        self.commands("printf abc > checkpoint; exit 1", 1)
+        self.study.run()
+        first, = self.study.history()["runs"]
+        path = Path(first["files"]["checkpoint"]["path"])
+        path.chmod(0o644)
+        path.write_bytes(b"bad")
+        self.study.run()
+        self.assertEqual(data(self.study.history()["runs"][-1], "checkpoint"), b"abc")
+
     def test_default_limit(self):
         self.assertEqual(self.study.history()["limit"], 15 << 30)
 
