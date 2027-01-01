@@ -1,5 +1,6 @@
 """Private files survive separately from results, across copies and interrupted changes."""
 
+import errno
 import json
 import os
 import shutil
@@ -128,6 +129,13 @@ class History(EngineCase):
         path.write_bytes(b"bad")
         self.study.run()
         self.assertEqual(data(self.study.history()["runs"][-1], "checkpoint"), b"abc")
+
+    def test_full_disk_can_still_keep_a_checkpoint_by_rename(self):
+        self.commands("printf abc > checkpoint; exit 1", 1)
+        with patch.object(history, "_snapshot", side_effect=OSError(errno.ENOSPC, "disk full")):
+            self.study.run()
+        run, = self.study.history()["runs"]
+        self.assertEqual(data(run, "checkpoint"), b"abc")
 
     def test_default_limit(self):
         self.assertEqual(self.study.history()["limit"], 15 << 30)

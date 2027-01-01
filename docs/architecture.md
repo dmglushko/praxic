@@ -586,7 +586,9 @@ replacement with identical contents leave no history file.
 Each retained file gets a random name in `.praxic/kept`. For a nonempty
 file the worker hashes while copying up to the observed length. This
 isolates the snapshot from any process still writing through an open
-descriptor. Empty files can still move directly and never supply links.
+descriptor. Empty files can move directly. If a snapshot runs out of
+space or quota, try a rename of a single-link file. Neither kind of
+moved file supplies links.
 A receipt under the batch's `work` names the files even if the worker
 stops before publishing its result.
 
@@ -615,7 +617,7 @@ from reuse. Then a hard link gives each surviving file a private name before
 normal blob removal. The limit in `retention` applies only to private files.
 Trimming and reporting charge each path its full length, regardless of
 hard links. They measure again because a detached writer can still grow
-a moved empty file or an older file.
+a moved file.
 Collection and changes of limit record each eviction and queue the private
 name in `disposal`. Only after commit may a claim holder unlink it. A later
 holder retries outstanding deletions. A late unlink can never reach a

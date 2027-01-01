@@ -154,7 +154,15 @@ class Allowance:
             if not info.st_size:
                 file["token"] = _keep(home, path, move=info.st_nlink == 1)
                 return
-            file["token"] = _keep(home, path, snapshot=file)
+            try:
+                file["token"] = _keep(home, path, snapshot=file)
+            except OSError as exc:
+                if info.st_nlink != 1 or exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+                    raise
+                # A rename may still fit. Never share this potentially open inode.
+                file.pop("content", None)
+                file["token"] = _keep(home, path, move=True)
+                return
             with self.lock:
                 token = secrets.token_hex(16)
                 if self.copies.link(home, file["content"], token):
