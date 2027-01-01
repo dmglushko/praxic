@@ -378,6 +378,14 @@ See [the guide](../praxic/guide.md#let-results-choose-the-next-steps).
   `--mem-per-cpu` from `submit --dry-run` with the site limit. An unfamiliar refusal
   can leave the batch unconfirmed. [Resolve the batch and revise the
   request](../praxic/guide.md#revising-a-memory-request) before retrying.
+- **The history limit counts equal files in full.** They share space on disk, but five equal
+  10 MB files count as 50 MB, so old files can be dropped while there is room. Raise the limit
+  with `praxic history --limit BYTES`. Files kept by versions before 1 January 2027 stay as separate copies.
+  Copying a study with plain `rsync` also separates shared files. Use `rsync -H` or `cp -a`.
+- **Every copy of a study takes its full size again.** Studies do not share stored
+  copies with each other, and on ext4, the usual WSL disk, `cp --reflink=auto` silently makes a full copy.
+  To review a few results, `praxic extract` them instead of copying the study, and delete the
+  folder after the report. Check free space first. On WSL check the Windows disk too.
 - **Copies of active studies** retain the original job IDs and absolute paths.
   A copy made while a writer is active can also miss results. Wait for
   the writer and the transfer to finish before opening the copy. To see

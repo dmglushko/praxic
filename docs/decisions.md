@@ -1263,6 +1263,25 @@ Remove an entry when it is decided, and add a decision if it needs one.
   Passing those across processes and coordinating receipts needs a separate
   change to the runner protocol. Use `cancel` and save critical files separately.
   Revisit when we change how local workers recover from termination.
+- **Studies fill the disk** (2027-01-01). Three Poisson campaigns with about 120 judges took
+  378 GiB and filled the researcher's SSD. Even after the judge folders were archived, 131 of the
+  remaining 189 GiB were repeated bytes (files over 64 KiB). History kept equal files once per run,
+  which [R74](#r74-share-bytes-under-separate-history-names-2027-01-01) fixed. Two causes remain: declared
+  files and exports exist again in `blobs`, and studies share nothing. Look at a read-only way
+  to review a study in place, and at one store for several studies. That store needs a rule for deletion,
+  because one study must not remove bytes another still needs. Nothing warns about total size
+  either, as the limit of 15 GiB is per study and covers history alone.
+  The researcher suspects that promises about storage are missing. Today's promises say what is kept,
+  and only the history has a size limit. Draft names, not agreed: `stored-once`, `review-in-place`,
+  `shared-between-studies` and `space-under-control`.
+  Until then follow the workarounds in [what does not work yet](limitations.md).
+- **Results that are not stored** (2027-01-01). The researcher wants to say up front that a result is
+  recorded with its digest but its bytes are not kept, and is computed again when something needs it.
+  Today only `praxic drop` does this, by hand and after the run. Open is how to treat a
+  program that gives other bytes the second time. Until then use `drop`.
+- **How far should `nothing-disappears` go?** (2027-01-01). The researcher is not fond of this promise,
+  because its effects on storage and execution are unclear to them. Explain those and decide
+  before building more on it.
 - **Peak space before collection** (2026-12-31). A worker caps the files it
   keeps per batch, but several workers can finish before collection.
   A global reservation would put coordination on the command path and
