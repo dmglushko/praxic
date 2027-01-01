@@ -498,6 +498,7 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
     records = here.records
     budget = limit(records)
     pending = {}
+    contents = {}
     copies = _Copies()
     copies.index(records)
     for row, entry in _entries(there.records):
@@ -544,10 +545,12 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
                     else:
                         key = origin, filename
                         file["token"] = copied.get(key) or secrets.token_hex(16)
+                        if "digest" in file:
+                            file["content"] = file["digest"]
                         if key not in copied:
-                            if "digest" in file:
-                                file["content"] = file["digest"]
-                            pending[file["token"]] = key, path, file.get("content")
+                            pending[file["token"]] = key, path
+                            if "content" in file:
+                                contents[file["token"]] = file["content"]
                 except OSError as exc:
                     _lost(file, "missing at transfer" if isinstance(exc, FileNotFoundError) else str(exc))
         if not old or _log(here, entry) is None:
@@ -557,10 +560,13 @@ def transfer(there, here, ids, renamed, copy_log, *, selected, copied):
     trim(records)
     # A study can have terabytes in reuse that a part takes only as history.
     # Decide what fits before copying a single private file.
-    for token, (key, path, content) in pending.items():
+    for token, (key, path) in pending.items():
         if not records.db.execute("SELECT 1 FROM disposal WHERE token = ?", (token,)).fetchone():
             try:
-                if not content or not copies.link(here.home, content, token):
+                content = contents.get(token)
+                if content and copies.link(here.home, content, token):
+                    copies.checked.add(_private(here.home, token))
+                else:
                     _keep(here.home, path, token=token)
                 if content:
                     copies.paths[content] = _private(here.home, token)

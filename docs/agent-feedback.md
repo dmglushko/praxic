@@ -1,12 +1,5 @@
 # What agents found using Praxic
 
-## History storage, 1 January 2027
-
-The implementation agent repeated five commands with a 10 MB input.
-Making it executable used 50 MB in history before the fix and zero after.
-Copying it to an extra file went from 50 MB to five names for the same
-10 MB input. Reading it alone used zero in both cases.
-
 ## Integration checks, 31 December 2026
 
 While adding run history the implementation agent reproduced an interrupt
@@ -108,6 +101,13 @@ implementation agent reproduced this and checked that the second step now
 shows the error, its log and the work it blocked. Tests with stand-ins also
 covered an unattended decision on an installed adapter, cancellation and
 correction of a supplier, and a disputed job number.
+
+## History storage, 1 January 2027
+
+The implementation agent repeated five commands with a 10 MB input.
+Making it executable used 50 MB in history before the fix and zero after.
+Copying it to an extra file went from 50 MB to five names for the same
+10 MB input. Reading it alone used zero in both cases.
 
 ## Third adapter review, 31 December 2026
 
