@@ -842,7 +842,7 @@ class _Queue:
             shutil.copyfile(self.worker.blobs.path(key), path)
             if target == task["program"]:
                 path.chmod(0o755)
-            staged[target] = history.stamp(path)
+            staged[target] = history.stamp(path), key
             if hash_file(path) != key:
                 raise Error(f"The stored copy of {target} is damaged")
         for target in task["outputs"].values():

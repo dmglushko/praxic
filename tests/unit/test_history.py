@@ -50,6 +50,18 @@ class History(EngineCase):
         self.assertIn("not text", s.run()["failed"]["work"]["error"])
         self.assertFalse(list((s.home / "kept").glob("*")))
 
+    def test_only_changed_input_bytes_remain_after_chmod_and_replacement(self):
+        s = self.study
+        s.file(self.write("src", "before"))
+        s.template("t", ["sh", "-c", "chmod u+x {x:path}; touch -d @1 {y:path}; "
+                         "cp {x:path} tmp; mv tmp {z:path}; printf after! > {a:path}; touch {o}"],
+                   outputs=["o"])
+        s.use("t", name="work", inputs=dict.fromkeys("xyza", "src"))
+        s.run()
+        run, = s.history()["runs"]
+        self.assertEqual(set(run["files"]), {"out-o", "in-a"})
+        self.assertEqual(data(run, "in-a"), b"after!")
+
     def test_default_limit(self):
         self.assertEqual(self.study.history()["limit"], 15 << 30)
 

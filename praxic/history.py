@@ -18,7 +18,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .store import Error
+from .store import Error, hash_file
 from .workflow import failures
 
 DEFAULT = 15 << 30
@@ -113,7 +113,7 @@ def _walk(folder):
 
 
 def preserve(home, folder, staged, task, result, allowance):
-    """Before scratch cleanup. Never read staged inputs or successful outputs again."""
+    """Before scratch cleanup. Only recheck staged bytes if the metadata changed."""
     files = {}
     outputs = set(task["outputs"].values()) if result.get("status") == "ran" else set()
     for root, names in _walk(folder):
@@ -128,8 +128,17 @@ def preserve(home, folder, staged, task, result, allowance):
             file = {}
             try:
                 info = path.lstat()
-                if not stat.S_ISREG(info.st_mode) or raw in staged and stamp(path) == staged[raw]:
+                if not stat.S_ISREG(info.st_mode):
                     continue
+                if raw in staged:
+                    before, original = staged[raw]
+                    if stamp(path) == before:
+                        continue
+                    if info.st_size == before[1]:
+                        if not info.st_mode & stat.S_IRUSR and info.st_nlink == 1:
+                            path.chmod(info.st_mode | stat.S_IRUSR)
+                        if hash_file(path) == original:
+                            continue
                 file["bytes"] = info.st_size
                 allowance.keep(home, path, info, file)
             except OSError as exc:
