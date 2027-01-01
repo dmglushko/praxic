@@ -349,6 +349,7 @@ def damage(folder, chance):
             target.truncate(0)
             target.write(data)
         return True
+    return False  # A machine deleted the copy before we could change it.
 
 
 def upgrades(folder, count, rounds):

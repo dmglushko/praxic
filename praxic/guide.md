@@ -980,8 +980,17 @@ private files and keeps the records and logs. Successful outputs are protected
 while available for reuse, even if a different run replaced them. `clean`
 releases unbound runs from reuse. Their files then share the limit with
 partial outputs, checkpoints and other regular files left in scratch.
-`used` counts file lengths in bytes, even for sparse files and equal copies.
-It excludes logs, records, sources, current results and reusable copies.
+Changing a staged input's mode or times leaves no history file if its
+bytes are unchanged. If you edit its contents, history keeps the edited file.
+
+Equal files can share disk space through hard links, including links to
+stored inputs and results. Each retained path still counts its full length
+toward the limit and `used`, even for sparse files. Five 10 MB checkpoints
+can occupy 10 MB together and count as 50 MB. Removing one releases only
+its name. The last link releases the space. The original sources, reusable
+results, logs and records have no separate charge against this limit.
+Older history stays as stored. If the filesystem refuses a link, Praxic
+keeps separate copies.
 A detached process that keeps writing can exceed the limit until the next trim,
 so wait for all writers before the command exits.
 

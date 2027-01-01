@@ -1,5 +1,6 @@
 """Private files survive separately from results, across copies and interrupted changes."""
 
+import errno
 import json
 import os
 import shutil
@@ -49,6 +50,92 @@ class History(EngineCase):
         s.use("t", name="work", inputs={"x": "src", "y": "made"})
         self.assertIn("not text", s.run()["failed"]["work"]["error"])
         self.assertFalse(list((s.home / "kept").glob("*")))
+
+    def test_only_changed_input_bytes_remain_after_chmod_and_replacement(self):
+        s = self.study
+        s.file(self.write("src", "before"))
+        s.template("t", ["sh", "-c", "chmod u+x {x:path}; touch -d @1 {y:path}; "
+                         "cp {x:path} tmp; mv tmp {z:path}; printf after! > {a:path}; touch {o}"],
+                   outputs=["o"])
+        s.use("t", name="work", inputs=dict.fromkeys("xyza", "src"))
+        s.run()
+        run, = s.history()["runs"]
+        self.assertEqual(set(run["files"]), {"out-o", "in-a"})
+        self.assertEqual(data(run, "in-a"), b"after!")
+
+    def test_equal_checkpoints_share_space_across_batches_and_studies(self):
+        s = self.study
+        self.commands("printf abc > checkpoint; exit 1", 2)
+        s.run()
+        s.run()
+        s.clean()
+
+        def check(study):
+            report = study.history()
+            self.assertEqual(report["used"], 12)
+            paths = [Path(run["files"]["checkpoint"]["path"]) for run in report["runs"]]
+            self.assertEqual(len(set(paths)), 4)
+            self.assertTrue(all(path.samefile(paths[0]) for path in paths))
+            self.assertFalse(study.blobs.has(praxic.store.digest(b"abc")))
+            return paths
+
+        paths = check(s)
+        s.extract("part")
+        with praxic.open_study(self.root / "part") as part:
+            self.assertFalse(check(part)[0].samefile(paths[0]))
+        with praxic.open_study(self.root / "other", create=True) as other:
+            other.import_study(self.root / "part", "from")
+            check(other)
+        s.history(remove=s.history()["runs"][0]["id"])
+        self.assertFalse(paths[0].exists())
+        self.assertEqual(s.history(limit=3)["used"], 3)
+        self.assertEqual(paths[-1].read_bytes(), b"abc")
+
+    def test_copy_can_share_a_blob_without_owning_it(self):
+        s = self.study
+        self.commands("printf abc > {o}; cp {o} extra", 1)
+        s.run()
+        run, = s.history()["runs"]
+        self.assertTrue(Path(run["files"]["extra"]["path"]).samefile(run["files"]["out-o"]["path"]))
+        s.history(limit=0)
+        self.assertEqual(s.read("o0"), b"abc")
+
+    def test_open_scratch_writer_cannot_change_another_checkpoint(self):
+        self.commands("printf abc > checkpoint; exit 1", 1)
+        writers = []
+        chmod = Path.chmod
+
+        def opened(path, mode):
+            if path.name == "checkpoint":
+                writers.append(self.enterContext(path.open("ab")))
+            return chmod(path, mode)
+
+        with patch.object(Path, "chmod", opened):
+            self.study.run()
+            self.study.run()
+        for writer in writers:
+            writer.write(b"more")
+            writer.flush()
+        self.assertEqual(len(writers), 2)
+        for run in self.study.history()["runs"]:
+            self.assertEqual(data(run, "checkpoint"), b"abc")
+
+    def test_damaged_checkpoint_is_never_used_for_a_new_run(self):
+        self.commands("printf abc > checkpoint; exit 1", 1)
+        self.study.run()
+        first, = self.study.history()["runs"]
+        path = Path(first["files"]["checkpoint"]["path"])
+        path.chmod(0o644)
+        path.write_bytes(b"bad")
+        self.study.run()
+        self.assertEqual(data(self.study.history()["runs"][-1], "checkpoint"), b"abc")
+
+    def test_full_disk_can_still_keep_a_checkpoint_by_rename(self):
+        self.commands("printf abc > checkpoint; exit 1", 1)
+        with patch.object(history, "_snapshot", side_effect=OSError(errno.ENOSPC, "disk full")):
+            self.study.run()
+        run, = self.study.history()["runs"]
+        self.assertEqual(data(run, "checkpoint"), b"abc")
 
     def test_default_limit(self):
         self.assertEqual(self.study.history()["limit"], 15 << 30)

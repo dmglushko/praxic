@@ -1253,6 +1253,20 @@ for each suite, because it slows single runs and still sets no total, and checki
 because it lags. Plain `unittest` and `pytest` are not limited. Change the number if tests still
 fail under load, or if waiting becomes a nuisance.
 
+## R74. Share bytes under separate history names (2027-01-01)
+
+A study used 30 GiB for 8 GiB of distinct files. Making staged programs
+executable accounted for about 12 GiB. Recheck the input digest when
+metadata alone cannot tell whether the command edited the file.
+
+Hard link equal snapshots under fresh random names. Copy nonempty scratch
+files while hashing so a surviving writer cannot change another run.
+One permanent name per digest would let a delayed deletion remove a new
+run's copy. Keeping each name also preserves the existing limit per path
+and eviction order across machines, even where links fail. Revisit the
+accounting if repeated checkpoints crowd out distinct files, or the copy
+if temporary space becomes a problem.
+
 ## Deferred
 
 Things we talked about and left for later on purpose, with the worry behind them.
