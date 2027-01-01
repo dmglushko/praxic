@@ -577,12 +577,28 @@ file with the failure report when workers have ended.
 
 Batch format 14 freezes input and result names alongside the worker's
 file names and the budget. Before removing scratch, the worker walks it
-once. It skips unchanged staged inputs by file metadata and successful
-declared outputs by name. Other regular files get private random names
-in `.praxic/kept`. A move on one filesystem costs no data transfer.
-Crossing filesystems, saving from a read-only directory or isolating a hard
-link costs one copy. There is no second content hash. A receipt under the batch's `work` names the
-files even if the worker stops before publishing its result.
+once. It skips successful declared outputs by name. Staging already
+verifies the input digest. Keep that digest alongside the file stamp.
+An unchanged stamp avoids any extra read. A different length proves an
+edit. Otherwise compare the bytes by digest so that chmod, touch and
+replacement with identical contents leave no history file.
+
+Each retained file gets a random name in `.praxic/kept`. For a nonempty
+file the worker hashes while copying up to the observed length. This
+isolates the snapshot from any process still writing through an open
+descriptor. Empty files can still move directly and never supply links.
+A receipt under the batch's `work` names the files even if the worker
+stops before publishing its result.
+
+The worker looks for equal snapshots in its batch. Collection also
+looks across earlier attempts. The optional `content` hash suggests a
+private path or a stored blob to link under a fresh random name. Check
+the linked bytes before trusting an older copy. If the link fails or the
+bytes disagree, keep the independent snapshot. Workers can unlink their
+unpublished snapshot immediately. Collectors queue the replaced token
+for disposal with the new record, so a failed commit leaves the receipt
+usable. No history operation publishes a blob. Old receipts and records
+without a hash still work and need no scan of their contents.
 
 In study format 17, collection adds an `attempt` in the same numbered
 change as the results, failure marks and release. A batch and command log
@@ -597,8 +613,9 @@ these rows.
 Successful outputs borrow their normal blobs until `clean` releases a run
 from reuse. Then a hard link gives each surviving file a private name before
 normal blob removal. The limit in `retention` applies only to private files.
-Trimming and reporting measure private files again because a detached
-writer can keep an open file descriptor after the move.
+Trimming and reporting charge each path its full length, regardless of
+hard links. They measure again because a detached writer can still grow
+a moved empty file or an older file.
 Collection and changes of limit record each eviction and queue the private
 name in `disposal`. Only after commit may a claim holder unlink it. A later
 holder retries outstanding deletions. A late unlink can never reach a
@@ -612,7 +629,9 @@ confirms their removal.
 A selected part takes attempts matching the steps and results it includes.
 A whole copy takes all attempts, also for removed steps. Existing rules
 decide which runs and blobs to copy for reuse. All other retained outputs
-travel as private files. A part inherits its source's budget. Import uses
+travel as private files. After trimming, the destination can link equal
+files within its own store. It never links back to the source study.
+A part inherits its source's budget. Import uses
 the receiving study's budget, adds the prefix to names and merges repeated
 visits to the same execution. Copied logs use the existing log store.
 
